@@ -31,4 +31,24 @@ struct ChatTextScaleTests {
         let data = try JSONEncoder().encode([ChatSendKey.return, .commandReturn])
         #expect(String(decoding: data, as: UTF8.self) == #"["return","commandReturn"]"#)
     }
+
+    @Test func returnSendsAndShiftOrOptionReturnAddsALine() {
+        let key = ChatSendKey.return
+        #expect(key.returnAction(shift: false, option: false, command: false, control: false, composing: false) == .send)
+        #expect(key.returnAction(shift: true, option: false, command: false, control: false, composing: false) == .newLine)
+        #expect(key.returnAction(shift: false, option: true, command: false, control: false, composing: false) == .newLine)
+        // ⌘↩ belongs to the send button, ⌃↩ to the system, and an input method confirms its text.
+        #expect(key.returnAction(shift: false, option: false, command: true, control: false, composing: false) == .system)
+        #expect(key.returnAction(shift: false, option: false, command: false, control: true, composing: false) == .system)
+        #expect(key.returnAction(shift: true, option: false, command: false, control: false, composing: true) == .system)
+        #expect(key.returnAction(shift: false, option: false, command: false, control: false, composing: true) == .system)
+    }
+
+    @Test func commandReturnAddsLineOnReturn() {
+        let key = ChatSendKey.commandReturn
+        #expect(key.returnAction(shift: false, option: false, command: false, control: false, composing: false) == .newLine)
+        #expect(key.returnAction(shift: true, option: false, command: false, control: false, composing: false) == .newLine)
+        #expect(key.returnAction(shift: false, option: false, command: true, control: false, composing: false) == .system)
+        #expect(key.returnAction(shift: false, option: false, command: false, control: false, composing: true) == .system)
+    }
 }
