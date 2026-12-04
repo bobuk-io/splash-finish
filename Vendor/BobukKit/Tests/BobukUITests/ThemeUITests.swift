@@ -6,6 +6,25 @@ import Testing
 @testable import BobukUI
 
 @MainActor @Suite(.serialized) struct ThemeUITests {
+    /// A store made before `NSApp` (a lazy static used in `main()`) follows the system once the app
+    /// starts, instead of keeping the light/dark value read at init (#3).
+    @Test func themeStoreMadeBeforeNSAppFollowsTheSystemOnceItStarts() {
+        let (defaults, suite) = IsolatedDefaults.make()
+        defer { IsolatedDefaults.remove(suite) }
+        let hadApp = NSApp != nil
+        let store = ThemeStore(defaults: defaults, keys: .init(appearance: "early", palette: "earlyPalette"),
+                               defaultAppearance: .system, appliesToApplication: true)
+        #expect(store.observesAppearance == hadApp)
+        if !hadApp {
+            _ = NSApplication.shared
+            NotificationCenter.default.post(name: NSApplication.willFinishLaunchingNotification, object: NSApp)
+        }
+        #expect(store.observesAppearance)
+        // Once attached, a second start changes nothing.
+        store.appDidStart()
+        #expect(store.observesAppearance)
+    }
+
     @Test func themeStorePersistsAppearanceAndPalettePerApp() {
         let (defaults, suite) = IsolatedDefaults.make()
         defer { IsolatedDefaults.remove(suite) }

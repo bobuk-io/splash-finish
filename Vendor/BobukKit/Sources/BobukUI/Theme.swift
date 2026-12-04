@@ -117,6 +117,10 @@ public extension ThemeTokens {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
     @ObservationIgnored nonisolated(unsafe) private var contrastObserver: NSObjectProtocol?
+    /// Waits for `NSApp` when the store was made before it (a lazy static used in `main()`).
+    @ObservationIgnored nonisolated(unsafe) private var launchObserver: NSObjectProtocol?
+    /// True once the store follows `NSApp.effectiveAppearance`.
+    var observesAppearance: Bool { appearanceObservation != nil }
 
     public var appearance: AppearanceChoice {
         didSet {
@@ -165,6 +169,9 @@ public extension ThemeTokens {
     deinit {
         if let observer = contrastObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        if let observer = launchObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -242,11 +249,15 @@ public extension ThemeTokens {
     }
 
     private func startObservingSystem() {
-        if let app = NSApp {
-            appearanceObservation = app.observe(\.effectiveAppearance) { [weak self] _, _ in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self?.handleSystemChange() }
-                }
+        if NSApp != nil {
+            observeAppearance()
+        } else {
+            // Made before NSApplication.shared: follow the system once the app exists, and apply the
+            // stored appearance then, or System light/dark stays frozen at the value read now.
+            launchObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willFinishLaunchingNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appDidStart() }
             }
         }
         contrastObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -256,6 +267,26 @@ public extension ThemeTokens {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleSystemChange() }
         }
+    }
+
+    private func observeAppearance() {
+        guard appearanceObservation == nil, let app = NSApp else { return }
+        appearanceObservation = app.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handleSystemChange() }
+            }
+        }
+    }
+
+    /// `NSApp` exists now: follow its appearance from here on.
+    func appDidStart() {
+        if let observer = launchObserver {
+            NotificationCenter.default.removeObserver(observer)
+            launchObserver = nil
+        }
+        observeAppearance()
+        applyApplicationAppearance()
+        handleSystemChange()
     }
 
     private func handleSystemChange() {
