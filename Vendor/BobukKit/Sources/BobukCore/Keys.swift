@@ -7,9 +7,25 @@ import Foundation
 /// - one printable ASCII character of the ASCII-capable layout: "a", "7", "[", ";", "/", "`"…;
 /// - other named keys: "tab", "home", "end", "pageup", "pagedown", "help", "keypadclear";
 /// - extended keys that only `HIDKeyMonitor` reads: "stop", "again", "undo", "f21"… (`KeyCodes.extended`);
-/// - "key<N>" for a physical key with no name or ASCII character, such as the ISO § key ("key10").
+/// - "key<N>" for a physical key with no name or ASCII character, such as the ISO § key ("key10");
+/// - "shift+" and any of the above but an extended key: ⇧ with that key ("shift+t"), a key of
+///   its own. "T" stays "t": a capital letter never meant ⇧.
 /// Esc, ⌫, ⌦ and the arrows move through a menu and are never sequence keys.
 public enum SequenceKey {
+    /// The prefix of a ⇧ key name: "shift+t".
+    public static let shiftPrefix = "shift+"
+
+    /// The key without ⇧: "shift+t" → "t", "t" → "t".
+    public static func base(_ name: String) -> String {
+        name.hasPrefix(shiftPrefix) ? String(name.dropFirst(shiftPrefix.count)) : name
+    }
+
+    /// The ⇧ name of a key: "t" → "shift+t". Nil for a name that cannot take ⇧.
+    public static func shifted(_ name: String) -> String? {
+        let shifted = shiftPrefix + name
+        return isValid(shifted) ? shifted : nil
+    }
+
     /// macOS virtual key codes of F1...F20 → "f1"..."f20".
     /// F1=122 F2=120 F3=99 F4=118 F5=96 F6=97 F7=98 F8=100 F9=101 F10=109
     /// F11=103 F12=111 F13=105 F14=107 F15=113 F16=106 F17=64 F18=79 F19=80 F20=90
@@ -30,6 +46,10 @@ public enum SequenceKey {
 
     /// True for a valid lower-case key name.
     public static func isValid(_ name: String) -> Bool {
+        if name.hasPrefix(shiftPrefix) {
+            let base = base(name)
+            return !base.hasPrefix(shiftPrefix) && KeyCodes.extended[base] == nil && isValid(base)
+        }
         if name == "space" || name == "return" { return true }
         if functionKeyNames.contains(name) || namedKeys.contains(name) { return true }
         if KeyCodes.extended[name] != nil { return true }
@@ -49,15 +69,17 @@ public enum SequenceKey {
     }
 
     /// Lower-cases and validates. "A" → "a", "Space" → "space", "F5" → "f5", "RETURN" → "return",
-    /// "Stop" → "stop", "[" → "[". Returns nil for anything else ("", "ab", "f0", "ф", "escape", "left").
+    /// "Stop" → "stop", "[" → "[", "Shift+T" → "shift+t". Returns nil for anything else ("", "ab",
+    /// "f0", "ф", "escape", "left", "shift+stop", "shift+shift+t").
     public static func normalize(_ raw: String) -> String? {
         let lower = raw.lowercased()
         return isValid(lower) ? lower : nil
     }
 
     /// Label for UI: "space" → "␣", "return" → "↩", "tab" → "⇥", "f1" → "F1", "a" → "A",
-    /// "pageup" → "PgUp", "stop" → "Stop", "key10" → "#10".
+    /// "pageup" → "PgUp", "stop" → "Stop", "key10" → "#10", "shift+t" → "⇧T".
     public static func display(_ name: String) -> String {
+        if name.hasPrefix(shiftPrefix) { return "⇧" + display(base(name)) }
         switch name {
         case "space": return "␣"
         case "return": return "↩"
@@ -76,8 +98,9 @@ public enum SequenceKey {
     }
 
     /// Spoken/plain label: "space" → "Space", "return" → "Return", "f1" → "F1", "a" → "A",
-    /// "pageup" → "Page Up", "stop" → "Stop", "key10" → "Key 10".
+    /// "pageup" → "Page Up", "stop" → "Stop", "key10" → "Key 10", "shift+t" → "Shift T".
     public static func spoken(_ name: String) -> String {
+        if name.hasPrefix(shiftPrefix) { return "Shift " + spoken(base(name)) }
         switch name {
         case "space": return "Space"
         case "return": return "Return"

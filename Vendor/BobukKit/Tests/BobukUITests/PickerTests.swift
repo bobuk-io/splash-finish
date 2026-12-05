@@ -64,6 +64,49 @@ struct PickerSelectionTests {
         #expect(footerWithSettings.fittingSize.height >= 22)
     }
 
+    /// The SwiftUI surface of `pickerPanel` looks like the NSView one it replaced: only the
+    /// anti-aliased edge of the rounded corners may differ (BobukKit #4).
+    @Test func swiftUISurfaceMatchesTheAppKitSurface() throws {
+        _ = NSApplication.shared
+        let size = NSSize(width: 340, height: 220)
+        func render(_ view: some View, _ appearance: NSAppearance?) throws -> NSBitmapImageRep {
+            let hosting = NSHostingView(rootView: view)
+            hosting.appearance = appearance
+            hosting.frame = NSRect(origin: .zero, size: size)
+            hosting.layoutSubtreeIfNeeded()
+            let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            return rep
+        }
+        for dark in [true, false] {
+            let palette = ThemePaletteConfig(preset: .amber).tokens(dark: dark).pickerPalette()
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let content = Color.clear.frame(width: size.width, height: size.height)
+            // What `pickerPanel` did before.
+            let old = try render(content.background(OldPickerSurface(palette: palette))
+                .clipShape(RoundedRectangle(cornerRadius: PickerMetrics.panelRadius)), appearance)
+            let new = try render(content.pickerPanel(palette: palette), appearance)
+            #expect(new.pixelsWide == old.pixelsWide && new.pixelsHigh == old.pixelsHigh)
+
+            var differing = 0
+            let corner = Int(PickerMetrics.panelRadius * 1.6)
+            for y in 0..<old.pixelsHigh {
+                for x in 0..<old.pixelsWide {
+                    guard let a = old.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let b = new.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let delta = max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                                    abs(a.blueComponent - b.blueComponent), abs(a.alphaComponent - b.alphaComponent))
+                    guard delta > 0.02 else { continue }
+                    differing += 1
+                    let nearX = x < corner || x >= old.pixelsWide - corner
+                    let nearY = y < corner || y >= old.pixelsHigh - corner
+                    #expect(nearX && nearY, "\(dark ? "dark" : "light"): pixel \(x),\(y) differs away from the corners")
+                }
+            }
+            #expect(differing < 200, "\(differing) pixels differ")
+        }
+    }
+
     @Test func pickerSurfaceSkipsRedrawWhenPaletteIsUnchanged() throws {
         _ = NSApplication.shared
         let config = ThemePaletteConfig(preset: .amber)
@@ -113,4 +156,11 @@ struct FuzzyHighlightTests {
         #expect(text.runs.count == 1)
         #expect(String(text.characters) == "Safari")
     }
+}
+
+/// `pickerPanel`'s surface before BobukKit 0.14: the AppKit view under the SwiftUI content.
+private struct OldPickerSurface: NSViewRepresentable {
+    let palette: PickerPalette
+    func makeNSView(context: Context) -> PickerSurfaceView { PickerSurfaceView(palette: palette) }
+    func updateNSView(_ nsView: PickerSurfaceView, context: Context) { nsView.palette = palette }
 }

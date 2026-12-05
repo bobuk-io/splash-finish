@@ -21,6 +21,25 @@ import Testing
         #expect(SequenceKey.normalize(name) == nil)
     }
 
+    /// ⇧ with a key is a key of its own; a capital letter stays the plain key.
+    @Test func shiftedNames() {
+        for (raw, name, label, spoken) in [("shift+t", "shift+t", "⇧T", "Shift T"), ("Shift+T", "shift+t", "⇧T", "Shift T"),
+                                           ("shift+7", "shift+7", "⇧7", "Shift 7"), ("shift+space", "shift+space", "⇧␣", "Shift Space"),
+                                           ("shift+return", "shift+return", "⇧↩", "Shift Return"), ("shift+f5", "shift+f5", "⇧F5", "Shift F5")] {
+            #expect(SequenceKey.normalize(raw) == name, "\(raw)")
+            #expect(SequenceKey.display(name) == label)
+            #expect(SequenceKey.spoken(name) == spoken)
+            #expect(SequenceKey.base(name) == String(name.dropFirst(6)))
+        }
+        #expect(SequenceKey.normalize("T") == "t")
+        #expect(SequenceKey.shifted("t") == "shift+t")
+        #expect(SequenceKey.shifted("stop") == nil)
+        #expect(SequenceKey.base("t") == "t")
+        for invalid in ["shift+", "shift+shift+t", "shift+stop", "shift+escape", "shift+left", "shift+ab", "shift +t", "cmd+t"] {
+            #expect(SequenceKey.normalize(invalid) == nil, "\(invalid)")
+        }
+    }
+
     @Test func specialPhysicalKeysIgnoreLatin() {
         let pairs: [(UInt16, String)] = [(49, "space"), (36, "return"), (76, "return")] + SequenceKey.functionKeyCodes.map { ($0.key, $0.value) }
         #expect(SequenceKey.functionKeyCodes.count == 20)

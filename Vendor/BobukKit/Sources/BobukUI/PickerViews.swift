@@ -52,15 +52,35 @@ public struct PickerBadge: View {
 }
 
 public extension View {
-    /// Same AppKit surface renderer as native NSPanel consumers. Window shadows stay with the app.
+    /// The picker surface of `PickerSurfaceView` (fill, accent rule, border), drawn with SwiftUI
+    /// shapes. A layer-backed NSView under SwiftUI content made macOS map its GPU renderer, about
+    /// 100 MB per app (BobukKit #4); AppKit panels keep `PickerSurfaceView`. Only the anti-aliased
+    /// edge of the corners differs. Window shadows stay with the app.
     func pickerPanel(palette: PickerPalette) -> some View {
-        background(PickerSurface(palette: palette))
+        background(PickerSurfaceShape(palette: palette))
             .clipShape(RoundedRectangle(cornerRadius: PickerMetrics.panelRadius))
     }
 }
 
-private struct PickerSurface: NSViewRepresentable {
+/// `PickerSurfaceView`'s drawing in SwiftUI. Public so apps can test that a picker has one.
+public struct PickerSurfaceShape: View {
     let palette: PickerPalette
-    func makeNSView(context: Context) -> PickerSurfaceView { PickerSurfaceView(palette: palette) }
-    func updateNSView(_ nsView: PickerSurfaceView, context: Context) { nsView.palette = palette }
+
+    public init(palette: PickerPalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        // Circular corners, as the NSBezierPath of `PickerSurfaceView`.
+        let shape = RoundedRectangle(cornerRadius: PickerMetrics.panelRadius, style: .circular)
+        ZStack(alignment: .top) {
+            shape.fill(Color(nsColor: palette.surface))
+            Rectangle().fill(Color(nsColor: palette.accent)).frame(height: PickerMetrics.accentHeight)
+            shape.inset(by: PickerMetrics.borderWidth / 2)
+                .stroke(Color(nsColor: palette.border), lineWidth: PickerMetrics.borderWidth)
+        }
+        // As `PickerSurfaceView.hitTest`: the surface never takes clicks meant for the content.
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }

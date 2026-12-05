@@ -249,6 +249,11 @@ VStack(alignment: .leading, spacing: 0) {
 .pickerPanel(palette: palette)
 ```
 
+`.pickerPanel` draws the surface with SwiftUI shapes (`PickerSurfaceShape`). Use `PickerSurfaceView`
+only in AppKit panels: an NSView under SwiftUI content makes macOS map its GPU renderer, about
+100 MB per app. A test that checks a picker has its surface renders it (`cacheDisplay`) and looks
+for the accent rule in the top rows.
+
 Useful picker helpers:
 - `PickerSelection.move(selected, by: 1, count: results.count, allowsEmpty: false)` for ↑/↓ wrap-safe movement.
 - `FuzzyMatcher.filter(items, matching: query, texts: { [$0.title, $0.alias] })` for ranked filtering.

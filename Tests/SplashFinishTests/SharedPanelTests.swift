@@ -47,17 +47,26 @@ final class SharedPanelTests: XCTestCase {
                     XCTAssertEqual(host.frame.width, 470, accuracy: 0.5)
                     XCTAssertGreaterThan(host.frame.height, 200)
                     XCTAssertLessThan(host.frame.height, 700)
-                    @MainActor func surfaces(_ view: NSView) -> [PickerSurfaceView] {
-                        if let surface = view as? PickerSurfaceView { return [surface] }
-                        return view.subviews.flatMap { surfaces($0) }
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    // The picker surface (`pickerPanel`, SwiftUI since BobukKit 0.14) draws its accent
+                    // rule under the 1-point border: even, and unlike the surface below it.
+                    let scale = Int((Double(bitmap.pixelsWide) / host.frame.width).rounded())
+                    @MainActor func color(_ y: Int) throws -> NSColor {
+                        try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
                     }
-                    XCTAssertEqual(surfaces(host).count, 1)
+                    func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+                        max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                            abs(a.blueComponent - b.blueComponent))
+                    }
+                    let rule = try color(scale + 1), ruleEnd = try color(Int(PickerMetrics.accentHeight) * scale - 1)
+                    let surface = try color(Int(PickerMetrics.accentHeight) * scale + 2)
+                    XCTAssertLessThan(distance(rule, ruleEnd), 0.02, "\(state): the accent rule is not even")
+                    XCTAssertGreaterThan(distance(rule, surface), 0.15, "\(state): no accent rule at the top")
                     XCTAssertFalse(window.isVisible)
                     if let directory = ProcessInfo.processInfo.environment["BOBUKKIT_PREVIEW_DIR"] {
                         let output = URL(fileURLWithPath: directory)
                         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-                        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                        host.cacheDisplay(in: host.bounds, to: bitmap)
                         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                         try png.write(to: output.appendingPathComponent("splash-\(dark ? "dark" : "light")-\(state).png"))
                     }
