@@ -29,23 +29,23 @@ public struct PickerSearchField: NSViewRepresentable {
         field.maximumRecents = 0
         field.recentsAutosaveName = nil
         field.searchMenuTemplate = nil
-        field.font = .systemFont(ofSize: 13)
         field.controlSize = .regular
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        update(field)
+        update(field, scale: context.environment.panelTextScale)
         return field
     }
 
     public func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
-        update(field)
+        update(field, scale: context.environment.panelTextScale)
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSearchField, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 200, height: PickerMetrics.searchFieldHeight)
+        CGSize(width: proposal.width ?? 200, height: PickerMetrics.searchFieldHeight * context.environment.panelTextScale)
     }
 
-    private func update(_ field: NSSearchField) {
+    private func update(_ field: NSSearchField, scale: CGFloat) {
+        if field.font?.pointSize != 13 * scale { field.font = .systemFont(ofSize: 13 * scale) }
         if field.stringValue != text { field.stringValue = text }
         field.textColor = palette.text
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.foregroundColor: palette.secondary])

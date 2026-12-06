@@ -229,7 +229,7 @@ VStack(alignment: .leading, spacing: 0) {
                     PickerBadge(item.badge, width: badgeWidth, palette: palette)
                     Text(AttributedString.highlighting(item.title, query: searchText,
                                                        color: Color(nsColor: palette.accent)))
-                        .font(.system(size: 13)).lineLimit(1)
+                        .scaledFont(size: 13).lineLimit(1)
                     Spacer(minLength: 0)
                 }
             }
@@ -253,6 +253,13 @@ VStack(alignment: .leading, spacing: 0) {
 only in AppKit panels: an NSView under SwiftUI content makes macOS map its GPU renderer, about
 100 MB per app. A test that checks a picker has its surface renders it (`cacheDisplay`) and looks
 for the accent rule in the top rows.
+
+**Text size of a picker panel.** Set `.environment(\.panelTextScale, scale)` once on the panel's
+root view (clamp the stored value with `ChatTextScale`, 0.8–2.0). `PickerRow`, `PickerBadge` (pass
+its standard width), `ShortcutFooter`, `MonoLabel`, `GlyphButton`, `QuietButtonStyle` and
+`PickerSearchField` follow it; write the app's own fonts as `.scaledFont(size:weight:design:)`
+instead of `.font(.system(size:…))`, and multiply the panel width and fixed icon frames by the
+scale (`@Environment(\.panelTextScale)`). AppKit panels size their window from the same value.
 
 Useful picker helpers:
 - `PickerSelection.move(selected, by: 1, count: results.count, allowsEmpty: false)` for ↑/↓ wrap-safe movement.

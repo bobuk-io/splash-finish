@@ -16,6 +16,7 @@ public struct ShortcutFooter: View {
     private let settingsLabel: String
     private let settingsHelp: String
     private let onSettings: (() -> Void)?
+    @Environment(\.panelTextScale) private var scale
 
     public init(_ hints: [ShortcutHint],
                 palette: PickerPalette,
@@ -39,7 +40,7 @@ public struct ShortcutFooter: View {
                         Text(hint.action).fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(Color(nsColor: palette.secondary))
                     }
-                    .font(.system(size: PickerMetrics.footerFontSize, design: .monospaced))
+                    .font(.system(size: PickerMetrics.footerFontSize * scale, design: .monospaced))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("\(hint.keys): \(hint.action)")
                 }

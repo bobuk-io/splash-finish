@@ -64,6 +64,33 @@ struct PickerSelectionTests {
         #expect(footerWithSettings.fittingSize.height >= 22)
     }
 
+    @Test func pickerPartsFollowThePanelTextScale() {
+        _ = NSApplication.shared
+        let palette = PickerPalette(surface: .white, text: .black, secondary: .gray,
+                                    accent: .blue, border: .gray, badgeInk: .white)
+        func size<V: View>(_ view: V, scale: CGFloat) -> CGSize {
+            NSHostingView(rootView: view.environment(\.panelTextScale, scale)).fittingSize
+        }
+        let width = PickerMetrics.badgeWidth(for: ["HA"])
+        let badge = PickerBadge("HA", width: width, palette: palette)
+        #expect(abs(size(badge, scale: 1.5).width - width * 1.5) < 0.01)
+        #expect(abs(size(badge, scale: 1.5).height - PickerMetrics.badgeHeight * 1.5) < 0.01)
+        let row = PickerRow(selected: false, palette: palette) { Text("A row") }.frame(width: 300)
+        #expect(abs(size(row, scale: 2).height - PickerMetrics.rowHeight * 2) < 0.01)
+        let search = PickerSearchField(text: .constant(""), placeholder: "Search", accessibilityLabel: "Search", palette: palette)
+            .frame(width: 300)
+        #expect(abs(size(search, scale: 1.5).height - PickerMetrics.searchFieldHeight * 1.5) < 0.01)
+        // Text grows with the scale; 1 keeps the standard sizes.
+        for view in [AnyView(ShortcutFooter([.init("esc", "close")], palette: palette)), AnyView(MonoLabel("Ting")),
+                     AnyView(Text("Ting").scaledFont(size: 12)),
+                     AnyView(GlyphButton(.settings, label: "Settings", palette: palette) {}),
+                     AnyView(Button("Allow") {}.buttonStyle(QuietButtonStyle(palette: palette)))] {
+            let standard = size(view, scale: 1), large = size(view, scale: 2)
+            #expect(large.width > standard.width * 1.8 && large.height > standard.height * 1.6)
+        }
+        #expect(size(Text("Ting").scaledFont(size: 12), scale: 1) == size(Text("Ting").font(.system(size: 12)), scale: 1))
+    }
+
     /// The SwiftUI surface of `pickerPanel` looks like the NSView one it replaced: only the
     /// anti-aliased edge of the rounded corners may differ (BobukKit #4).
     @Test func swiftUISurfaceMatchesTheAppKitSurface() throws {

@@ -6,6 +6,7 @@ public struct PickerRow<Content: View>: View {
     private let palette: PickerPalette
     private let content: Content
     @State private var hovering = false
+    @Environment(\.panelTextScale) private var scale
 
     public init(selected: Bool, palette: PickerPalette, @ViewBuilder content: () -> Content) {
         self.selected = selected
@@ -16,7 +17,7 @@ public struct PickerRow<Content: View>: View {
     public var body: some View {
         content
             .padding(.horizontal, PickerMetrics.rowInset)
-            .frame(maxWidth: .infinity, minHeight: PickerMetrics.rowHeight, alignment: .center)
+            .frame(maxWidth: .infinity, minHeight: PickerMetrics.rowHeight * scale, alignment: .center)
             .background(RoundedRectangle(cornerRadius: PickerMetrics.rowRadius)
                 .fill(Color(nsColor: selected ? palette.selection
                              : palette.text.withAlphaComponent(hovering ? 0.06 : 0))))
@@ -31,7 +32,9 @@ public struct PickerBadge: View {
     private let width: CGFloat
     private let palette: PickerPalette
     private let emphasized: Bool
+    @Environment(\.panelTextScale) private var scale
 
+    /// `width` is at the standard text size, as `PickerMetrics.badgeWidth(for:)` returns it.
     public init(_ title: String, width: CGFloat, palette: PickerPalette, emphasized: Bool = true) {
         self.title = title
         self.width = width
@@ -41,10 +44,10 @@ public struct PickerBadge: View {
 
     public var body: some View {
         Text(title)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .font(.system(size: 10 * scale, weight: .semibold, design: .monospaced))
             .lineLimit(1).truncationMode(.tail)
             .foregroundStyle(Color(nsColor: emphasized ? palette.badgeInk : palette.secondary))
-            .frame(width: width, height: PickerMetrics.badgeHeight, alignment: .center)
+            .frame(width: width * scale, height: PickerMetrics.badgeHeight * scale, alignment: .center)
             .background(Color(nsColor: emphasized ? palette.accent : palette.text.withAlphaComponent(0.07)),
                         in: RoundedRectangle(cornerRadius: 4))
             .help(title)

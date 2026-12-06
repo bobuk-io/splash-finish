@@ -41,6 +41,7 @@ public enum PickerMetrics {
 
     /// Compute once per list, not per row. All badges, including history, use this width.
     /// Long aliases truncate rather than pushing labels off-screen; the full alias is a tooltip.
+    /// At the standard text size: `PickerBadge` scales it with the panel text scale.
     @MainActor public static func badgeWidth(for labels: [String]) -> CGFloat {
         let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
         let widest = labels.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0

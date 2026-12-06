@@ -29,14 +29,15 @@ public struct QuietButtonStyle: ButtonStyle {
         let prominentFill: NSColor?
         @Environment(\.colorSchemeContrast) private var contrast
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.panelTextScale) private var scale
 
         var body: some View {
             let ink = Color(nsColor: palette.text)
             let fill = Color(nsColor: prominentFill ?? palette.accent)
             configuration.label
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 13)
-                .frame(height: height)
+                .font(.system(size: 12 * scale, weight: .medium))
+                .padding(.horizontal, 13 * scale)
+                .frame(height: height * scale)
                 .foregroundStyle(prominent ? Color(nsColor: palette.badgeInk) : ink)
                 .background(prominent ? fill.opacity(configuration.isPressed ? 0.8 : 1)
                                       : ink.opacity(configuration.isPressed ? 0.14 : 0.05),
@@ -55,6 +56,7 @@ public struct MonoLabel: View {
     private let size: CGFloat
     private let weight: Font.Weight
     private let tracking: CGFloat
+    @Environment(\.panelTextScale) private var scale
 
     public init(_ text: String, size: CGFloat = 10, weight: Font.Weight = .semibold, tracking: CGFloat = 1.5) {
         self.text = text
@@ -64,7 +66,7 @@ public struct MonoLabel: View {
     }
 
     public var body: some View {
-        Text(text.uppercased()).font(.system(size: size, weight: weight, design: .monospaced)).tracking(tracking)
+        Text(text.uppercased()).font(.system(size: size * scale, weight: weight, design: .monospaced)).tracking(tracking * scale)
     }
 }
 
@@ -81,6 +83,7 @@ public struct GlyphButton: View {
     private let help: String?
     private let action: () -> Void
     @State private var hovering = false
+    @Environment(\.panelTextScale) private var scale
 
     /// A `size`×`size` button with a hover fill.
     public init(_ glyph: Glyph, label: String, help: String? = nil, palette: PickerPalette, size: CGFloat = 22,
@@ -107,9 +110,9 @@ public struct GlyphButton: View {
 
     public var body: some View {
         Button(action: action) {
-            GlyphImage(glyph, size: glyphSize)
+            GlyphImage(glyph, size: glyphSize * scale)
                 .foregroundStyle(Color(nsColor: hovering ? palette.text : palette.secondary))
-                .frame(width: width, height: height)
+                .frame(width: width * scale, height: height * scale)
                 .background(Color(nsColor: palette.text).opacity(hoverFill && hovering ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
