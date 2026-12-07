@@ -26,7 +26,6 @@ GITHUB_REPO=${GITHUB_REPO:-}
 LANDING_SLUG=${LANDING_SLUG:-}
 SPARKLE_ACCOUNT=${SPARKLE_ACCOUNT:-}
 SPARKLE_PUBLIC_KEY=${SPARKLE_PUBLIC_KEY:-}
-GITHUB_APPCAST=${GITHUB_APPCAST:-0}
 HOMEBREW_CASK=${HOMEBREW_CASK:-}
 HOMEBREW_TAP_REPO=${HOMEBREW_TAP_REPO:-bobuk-io/homebrew-tap}
 TEST_ARGS=${TEST_ARGS:-}
@@ -37,7 +36,8 @@ BUNDLE_CHECK=${BUNDLE_CHECK:-}
 ARCHES=${RELEASE_ARCHES:-arm64 x86_64}
 
 SITE_URL=${RELEASE_SITE_URL:-https://bobuk.io}
-LANDING=${LANDING:-"$ROOT/../landing"}
+# The command that publishes the site after a release of an app with LANDING_SLUG; empty: none.
+SITE_DEPLOY=${RELEASE_SITE_DEPLOY-cm deploy landing}
 DIST="$ROOT/dist"
 APP_BUNDLE="$DIST/$APP_NAME.app"
 SPARKLE_BIN=${SPARKLE_BIN:-"$ROOT/.build/sparkle-tools/bin"}
@@ -45,7 +45,8 @@ FEED_URL=""
 if [[ -n "$SPARKLE_ACCOUNT" && -n "$LANDING_SLUG" ]]; then
   FEED_URL=${RELEASE_FEED_URL:-"$SITE_URL/apps/$LANDING_SLUG/appcast.xml"}
 fi
-SITE_FEED_PATH="public/apps/$LANDING_SLUG/appcast.xml"
+# Every Sparkle release carries appcast.xml; this URL always serves the latest one.
+GITHUB_FEED_URL="https://github.com/$GITHUB_REPO/releases/latest/download/appcast.xml"
 
 # MARKETING_VERSION and BUILD_NUMBER, read without sourcing anything else from version.env.
 read_version() {
@@ -57,6 +58,50 @@ read_version() {
   NOTES="docs/releases/$TAG.md"
   ARCHIVE="$ARCHIVE_PREFIX-$MARKETING_VERSION-universal.zip"
   ZIP="$DIST/$ARCHIVE"
+}
+
+# True when version $1 is greater than version $2.
+version_gt() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]; }
+
+# Read a Sparkle feed (read-only): FEED_CODE is the HTTP status (000 when unreachable),
+# FEED_BUILDS the build numbers it lists, one per line, ascending.
+read_feed() {
+  local tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/release-feed.XXXXXX")
+  FEED_CODE=$(curl -sS -L --max-time 30 -o "$tmp" -w '%{http_code}' "$1?v=$(date +%s)") || FEED_CODE=000
+  FEED_BUILDS=$(grep -o 'sparkle:version>[0-9]*<' "$tmp" | tr -dc '0-9\n' | sort -n || true)
+  rm -f "$tmp"
+}
+
+# Refuse a version or build that is not newer than what is published: the version must be
+# greater than the latest GitHub release, and (with Sparkle) the build number greater than every
+# build of the site feed and of the feed of the latest GitHub release. A 404 means "nothing yet";
+# any other failure stops instead of hiding a newer published release. Read-only.
+check_unpublished() {
+  local latest_json latest url published=0 top
+  if latest_json=$(gh api "repos/$GITHUB_REPO/releases/latest" 2>/dev/null); then
+    latest=$(jq -r '.tag_name' <<<"$latest_json")
+  else
+    jq -e '.status == "404"' >/dev/null 2>&1 <<<"$latest_json" || die "Cannot read the latest release of $GITHUB_REPO."
+    latest=""
+  fi
+  if [[ -n "$latest" ]]; then
+    version_gt "$MARKETING_VERSION" "${latest#v}" \
+      || die "Version $MARKETING_VERSION must be greater than the latest release $latest."
+  fi
+  [[ -n "$SPARKLE_ACCOUNT" ]] || return 0
+  for url in $FEED_URL $GITHUB_FEED_URL; do
+    read_feed "$url"
+    case "$FEED_CODE" in
+      200)
+        top=$(tail -1 <<<"$FEED_BUILDS")
+        [[ -n "$top" ]] || die "Cannot read the build number of $url."
+        ((top > published)) && published=$top ;;
+      404) ;;
+      *) die "Cannot check the feed $url: HTTP $FEED_CODE." ;;
+    esac
+  done
+  ((BUILD_NUMBER > published)) || die "BUILD_NUMBER=$BUILD_NUMBER must be greater than the published $published."
 }
 
 # The app-specific check of a built bundle: a Swift or Python script, or an executable.

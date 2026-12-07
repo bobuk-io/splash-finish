@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Render the Homebrew cask from Scripts/homebrew_cask.rb and the release archive;
 # --publish writes it to the tap. Safe to run again on its own if the tap update failed.
+# Without a local dist/ archive, the sha256 is the digest of the archive in the GitHub release.
 #   Scripts/release/homebrew.sh            print the cask
 #   Scripts/release/homebrew.sh --publish  update Casks/<HOMEBREW_CASK>.rb in the tap
 source "$(dirname "$0")/common.sh"
@@ -12,8 +13,16 @@ fi
 [[ -n "$HOMEBREW_CASK" ]] || die "release.env has no HOMEBREW_CASK."
 TEMPLATE="$ROOT/Scripts/homebrew_cask.rb"
 [[ -f "$TEMPLATE" ]] || die "Missing the cask template $TEMPLATE."
-[[ -f "$ZIP" ]] || die "Missing $ZIP."
-SHA256=$(shasum -a 256 "$ZIP" | cut -d ' ' -f1)
+RELEASE=""
+if [[ -f "$ZIP" ]]; then
+  SHA256=$(shasum -a 256 "$ZIP" | cut -d ' ' -f1)
+else
+  need gh jq
+  RELEASE=$(gh api "repos/$GITHUB_REPO/releases/tags/$TAG") || die "No local $ZIP and cannot read the GitHub release $TAG."
+  SHA256=$(printf '%s' "$RELEASE" | jq -r --arg name "$ARCHIVE" '[.assets[] | select(.name == $name) | .digest][0] // ""')
+  SHA256=${SHA256#sha256:}
+  [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || die "The GitHub release $TAG has no sha256 digest of $ARCHIVE."
+fi
 CASK=$(sed -e "s/@VERSION@/$MARKETING_VERSION/g" -e "s/@SHA256@/$SHA256/g" "$TEMPLATE")
 ! grep -q '@[A-Z0-9_]*@' <<<"$CASK" || die "The cask template has an unknown placeholder."
 if [[ "${1:-}" != --publish ]]; then
@@ -23,10 +32,10 @@ fi
 need gh jq
 
 # Do not point Homebrew at a draft, prerelease, missing or mismatched archive.
-RELEASE=$(gh api "repos/$GITHUB_REPO/releases/tags/$TAG")
+[[ -n "$RELEASE" ]] || RELEASE=$(gh api "repos/$GITHUB_REPO/releases/tags/$TAG")
 printf '%s' "$RELEASE" | jq -e --arg name "$ARCHIVE" --arg digest "sha256:$SHA256" \
   '.draft == false and .prerelease == false and any(.assets[]; .name == $name and .digest == $digest)' >/dev/null \
-  || die "The published release does not match $ZIP."
+  || die "The published release $TAG does not match $ARCHIVE (sha256 $SHA256)."
 ENDPOINT="repos/$HOMEBREW_TAP_REPO/contents/Casks/$HOMEBREW_CASK.rb"
 if ! EXISTING=$(gh api "$ENDPOINT"); then
   # A new cask has no file yet. Only an explicit 404 allows creating it; authentication,

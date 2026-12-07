@@ -208,9 +208,9 @@ Homebrew/Sparkle update flow (Sparkle itself stays an app dependency). Notificat
 cards, link hit targets, question forms and keyboard commands remain app-owned.
 
 BobukKit is a self-contained local package at `Vendor/BobukKit`. Do not edit that
-copy: change `~/GitHub/bobuk.io/BobukKit`, then run its `Scripts/sync.sh` and
-`Scripts/sync.sh --check` to update/check every registered app. Release EXTRA_TESTS
-checks snapshot hashes and runs the kit tests without a separate checkout.
+copy: change BobukKit itself, then take the landed kit with `Scripts/update_bobukkit.sh`
+(`--check` finds drift). Release EXTRA_TESTS checks snapshot hashes and runs the kit tests
+without a separate checkout.
 Build with Swift 6.2 or later (required by BobukKit).
 
 ```sh
@@ -233,14 +233,9 @@ The app icon is **Landing Signal** (three raised amber bars on slate). Editable 
 
 ### Release
 
-Releases use the shared bobuk.io release kit in [`Scripts/release`](Scripts/release/README.md), the same scheme as Ting and HAScS. App facts live in `release.env`. Write `docs/releases/v<next version>.md`, commit the landing copy for the release, then run:
+Releases use the shared bobuk.io release kit in [`Scripts/release`](Scripts/release/README.md), the same scheme as Ting and HAScS. App facts live in `release.env`. A release Ticket runs `Scripts/release/prepare.sh` (it raises `version.env`, the Swift version file and `BUILD_NUMBER`) and writes `docs/releases/v<next version>.md`. It lands through the merge train; then the app's Deploy publishes the release; afterwards `cm deploy landing` publishes the site with the feed.
 
-```sh
-APP_IDENTITY='Developer ID Application: YOUR NAME (TEAMID)' NOTARY_PROFILE=YOUR_NOTARY_PROFILE \
-  Scripts/release_next.sh
-```
-
-It raises the patch version and `BUILD_NUMBER`, runs the Swift, installer and pi tests in the background while it builds, checks, notarizes and staples the universal app, signs the Sparkle appcast, installs the release in `/Applications` and restarts it, commits and pushes, publishes the GitHub release (with `SplashFinish-<version>-universal.zip`, `SHA256SUMS` and the GitHub `appcast.xml` for 0.3.12 and older), updates `bobuk-io/homebrew-tap/Casks/splash-finish.rb` from the published archive digest, deploys the landing site with the feed and checks `https://bobuk.io/apps/splash-finish/appcast.xml`. After a failure, run the same command again. `Scripts/release/doctor.sh` checks readiness without changing anything. The signing identity used by the installer is pinned to the project's Developer ID team; update `TEAM_ID` in `install.py` if the project changes hands.
+The Deploy runs `Scripts/release_next.sh` (with `APP_IDENTITY` and `NOTARY_PROFILE` set to your Developer ID and notarytool profile). It runs the Swift, installer and pi tests in the background while it builds, checks, notarizes and staples the universal app, signs the Sparkle appcast, installs the release in `/Applications` and restarts it, and publishes the GitHub release (with `SplashFinish-<version>-universal.zip`, `SHA256SUMS` and `appcast.xml`) and the Homebrew cask `bobuk-io/homebrew-tap/Casks/splash-finish.rb` from the published archive digest. After a failure, run the same command again. `Scripts/release/doctor.sh` checks readiness without changing anything. The signing identity used by the installer is pinned to the project's Developer ID team; update `TEAM_ID` in `install.py` if the project changes hands.
 
 ### Sparkle updates
 

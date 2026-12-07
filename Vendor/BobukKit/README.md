@@ -5,7 +5,7 @@ author's name, and Ukrainian **кіт** means “cat”. A toolkit with a cat in
 
 The shared library of the native bobuk-io apps (Ting, lowkey, Splash Finish, HAScS): their
 window shell, panels, controls, system services, Homebrew updates and the release kit.
-Canonical checkout: `~/GitHub/bobuk.io/BobukKit`. Requires macOS 14 and Swift 6.2.
+Canonical repository: https://github.com/bobuk-io/BobukKit. Requires macOS 14 and Swift 6.2.
 **Before you write a window, a panel, a button style, a theme, a hotkey, a file store, a process
 runner or an update flow in an app, find it in the catalog below.** If it is missing and two apps
 need it, add it here, not to the app. Agents: read `AGENTS.md` and **`COOKBOOK.md`** (copy-pasteable
@@ -57,7 +57,7 @@ recipes, exact API signatures, and known macOS/Swift 6 pitfalls — also vendore
 | Logging | `BobukLog.logger("category")` | BobukCore |
 | Sparkle or Homebrew updates, the brew progress window (asks to `brew trust` the cask when Homebrew refuses it) | `UpdateService.detect(app:makeSparkle:)`, `HomebrewLaunch`, `HomebrewTrust` | BobukUpdates |
 | Test folders, fake executables and `.app` bundles, isolated defaults | `TemporaryDirectory`, `IsolatedDefaults`, `VersionFile` | BobukTestSupport |
-| Signing, notarization, GitHub release, appcast, cask, landing | `ReleaseKit/` (copied to `Scripts/release`) | scripts |
+| Signing, notarization, GitHub release with the appcast, cask, site deploy; version bump with `prepare.sh` | `ReleaseKit/` (copied to `Scripts/release`) | scripts |
 
 ## Rules of the shell
 
@@ -89,10 +89,10 @@ Consumers use `.package(path: "Vendor/BobukKit")`. Builds need neither this chec
 Commit the vendored snapshot with each app. Do not edit copies.
 
 ```sh
-Scripts/sync.sh                 # sync the package and the release kit into all consumers
-Scripts/sync.sh --check         # fail on missing/drifted copies; never write
-Scripts/sync.sh /path/to/app    # explicit consumer, including a fresh checkout
 <app>/Scripts/update_bobukkit.sh [ref]   # in an app: copy the kit from a fresh clone (no ../BobukKit)
+<app>/Scripts/update_bobukkit.sh --check # in an app: fail on drift from the kit's main; never write
+Scripts/sync.sh /path/to/app    # once, for a fresh app that has no update_bobukkit.sh yet
+Scripts/sync.sh --check         # fail on missing/drifted copies in consumers.txt; never write
 swift test                      # kit tests (no real hotkeys, Keychain items or brew)
 swift run BobukUIGallery /tmp/bobukkit-gallery   # offline renders of panels and windows
 Scripts/test_sync.sh            # offline sync safety tests
@@ -118,10 +118,14 @@ kit's `main` through `Scripts/update_bobukkit.sh --check`.
 
 ## Changing the kit
 
-Edit here, add or update tests, run `swift test`, the gallery and `Scripts/test_sync.sh`,
-raise `VERSION`, sync **all** registered consumers, build and run their focused tests, look at
-their actual windows, and commit the copies with the app changes. Run `--check` before
-committing. No hosted CI or remote package resolution is required.
+A kit change is a Ticket here: edit the kit, add or update tests, run `swift test`, the gallery
+(`swift run BobukUIGallery <dir>`, look at the PNGs), `Scripts/test_sync.sh`,
+`ReleaseKit/release/test_kit.sh` for release changes, and raise `VERSION`. The Ticket ends there;
+it does not touch the apps. Once it has landed, each app takes the kit in a Ticket of its own:
+`Scripts/update_bobukkit.sh` (a fresh clone of the kit, `Scripts/sync.sh` on the app, `--check`),
+`Scripts/update_bobukkit.sh --check`, the app's focused tests and a look at its actual windows,
+then a commit of the refreshed copy with that app. Never edit `Vendor/BobukKit` or
+`Scripts/release` in an app. No hosted CI or remote package resolution is required.
 
 ## License
 

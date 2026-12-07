@@ -2,7 +2,7 @@
 
 Self-contained recipes, verified API signatures, and gotchas for building native macOS apps with **BobukKit** (macOS 14+, Swift 6.2). This file travels inside every app at `Vendor/BobukKit/COOKBOOK.md`. Read this instead of hunting across `Sources/`.
 
-> Rule reminder: never edit `Vendor/BobukKit` or `Scripts/release` inside an app. Edit `~/GitHub/bobuk.io/BobukKit`, test, raise `VERSION`, run `BobukKit/Scripts/sync.sh`, then `BobukKit/Scripts/sync.sh --check`.
+> Rule reminder: never edit `Vendor/BobukKit` or `Scripts/release` inside an app. Change the kit in the BobukKit repository (https://github.com/bobuk-io/BobukKit) with its tests and a raised `VERSION`; that is one Ticket. Once it has landed, each app takes it in a Ticket of its own: `Scripts/update_bobukkit.sh` (copies the kit from a fresh clone and checks it), `Scripts/update_bobukkit.sh --check`, then the app's own tests.
 
 ---
 
@@ -44,7 +44,7 @@ let package = Package(
 )
 ```
 
-To register a new consumer for `BobukKit/Scripts/sync.sh`: add its relative path to `BobukKit/consumers.txt`, add `release.env` and `version.env` in the app root, and run `BobukKit/Scripts/sync.sh`.
+A fresh app gets the kit once: add `release.env` and `version.env` in the app root, then run `Scripts/sync.sh /path/to/app` from a BobukKit checkout. That copies `Vendor/BobukKit`, `Scripts/release` and the entry points, including `Scripts/update_bobukkit.sh`; from then on the app updates itself with `Scripts/update_bobukkit.sh`. Also list the app in BobukKit's `consumers.txt` (paths relative to the kit checkout) so `Scripts/sync.sh --check` without arguments covers it.
 
 ---
 
@@ -718,4 +718,4 @@ For UI sessions (`AgentChatSession`), pass `initialModel:` and `initialEffort:` 
 | `swift build` / `swift test` fails in sandbox writing `/var/folders/.../ModuleCache` | Pass `CLANG_MODULE_CACHE_PATH=/tmp/cc-<app> SWIFT_MODULE_CACHE_PATH=/tmp/sc-<app> swift test --disable-sandbox`. |
 | `Bundle.module` crashes inside a packaged `.app` | Use `AppBundle.resourceBundle(named:)` — works in both `swift test` and `Contents/Resources`. |
 | Name collision if a legacy app still defines `RGB` or `ThemeTokens` | Migrate `*Core` to `@_exported import BobukCore` and delete duplicate definitions (as in lowkey). |
-| Drifted vendor copy fails release `doctor.sh` | Always edit `~/GitHub/bobuk.io/BobukKit`, run `swift test` + `Scripts/test_sync.sh`, bump `VERSION`, run `Scripts/sync.sh` and `Scripts/sync.sh --check`, then commit every consumer. |
+| Drifted vendor copy fails release `doctor.sh` | Never patch the copy. Fix the kit in BobukKit (`swift test`, `Scripts/test_sync.sh`, raise `VERSION`); then, in the app's own Ticket, run `Scripts/update_bobukkit.sh` and `Scripts/update_bobukkit.sh --check` and commit the refreshed copy with that app. |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Read-only check that this repository is ready for Scripts/release_next.sh: configuration,
-# tools, signing identity, notarization profile, Sparkle key, GitHub access and the landing
-# checkout. It builds, signs, uploads and changes nothing.
+# tools, signing identity, notarization profile, Sparkle key and GitHub access. It builds,
+# signs, uploads and changes nothing.
 #   APP_IDENTITY=... NOTARY_PROFILE=... Scripts/release/doctor.sh
 source "$(dirname "$0")/common.sh"
 read_version
@@ -39,10 +39,10 @@ if [[ -n "$GITHUB_REPO" ]]; then
 else
   ok "no GITHUB_REPO: local signed builds only (Scripts/release.sh)"
 fi
-if [[ -n "$LANDING_SLUG" ]]; then
-  check "landing checkout at $LANDING" git -C "$LANDING" rev-parse --show-toplevel
-  check "landing page src/data/apps/$LANDING_SLUG.ts" test -f "$LANDING/src/data/apps/$LANDING_SLUG.ts"
-  check "tool npm" command -v npm
+if [[ -n "$LANDING_SLUG" && -n "$SITE_DEPLOY" ]]; then
+  # Not a failure: without the tool the release prints the command to publish the site.
+  if command -v "${SITE_DEPLOY%% *}" >/dev/null; then ok "site deploy: $SITE_DEPLOY"
+  else printf '  note  %s is not in PATH; the release will print "%s"\n' "${SITE_DEPLOY%% *}" "$SITE_DEPLOY"; fi
 fi
 KIT="$ROOT/../BobukKit"
 if [[ -x "$KIT/Scripts/sync.sh" ]]; then

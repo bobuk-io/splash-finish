@@ -3,24 +3,24 @@
 One release scheme for every native `bobuk-io` app (Ting, Splash Finish, HAScS, lowkey).
 The files in `Scripts/release/` and the six entry points in `Scripts/` are identical in every
 repository. The canonical copy is `BobukKit/ReleaseKit` (`release/` and `entry/`), next to the
-shared Swift package. Change it there, run `ReleaseKit/release/test_kit.sh`, then
-`BobukKit/Scripts/sync.sh` copies it into every app listed in `BobukKit/consumers.txt`, and
-`BobukKit/Scripts/sync.sh --check <app>` finds drift. `.bobukkit-release` marks a managed copy.
+shared Swift package. Change it there, run `ReleaseKit/release/test_kit.sh` and raise the kit's
+`VERSION`; each app then takes the landed kit in its own Ticket with `Scripts/update_bobukkit.sh`,
+and `Scripts/update_bobukkit.sh --check` finds drift. `.bobukkit-release` marks a managed copy.
 Never edit the copy in an app repository.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `Scripts/release_next.sh` | The whole next patch release, below. No arguments. |
+| `Scripts/release/prepare.sh [X.Y.Z]` | In a Release Ticket: raise the version (default: the next patch), add 1 to `BUILD_NUMBER`, update `VERSION_SWIFT_FILE`. Needs the notes first; no git, no network. |
+| `Scripts/release_next.sh` | The Deploy: release the version that is on `main`, below. No arguments. |
 | `Scripts/release.sh` | Test, build, sign, notarize, staple, archive, sign the appcast, install and restart. Publishes nothing. |
-| `Scripts/publish.sh` | GitHub release (draft, assets, then published), the site feed, the Homebrew cask. |
+| `Scripts/publish.sh` | GitHub release (draft, assets with `appcast.xml`, then published), the check of its feed, the Homebrew cask. |
 | `Scripts/install.sh [App.app]` | Install an already notarized app in `INSTALL_DIR` and restart it. |
-| `Scripts/release/landing.sh` | Deploy bobuk.io, commit and push the landing checkout, check the page and the live feed. |
 | `Scripts/release/homebrew.sh [--publish]` | Print or publish the cask from `Scripts/homebrew_cask.rb`. |
 | `Scripts/package_app.sh [debug|release]` | Build and sign the app bundle (see Packaging). |
 | `Scripts/update_bobukkit.sh [--check] [ref]` | Copy BobukKit at `ref` (default `main`) from a fresh clone into the app, or only check the copies. |
-| `Scripts/release/doctor.sh` | Read-only readiness check: configuration, tools, identity, notary profile, Sparkle key, GitHub, landing. |
+| `Scripts/release/doctor.sh` | Read-only readiness check: configuration, tools, identity, notary profile, Sparkle key, GitHub. |
 | `Scripts/release/test_kit.sh` | Offline tests of the kit with mocks. Safe to run any time. |
 
 `release_next.sh`, `release.sh` and `publish.sh` make a real release. Never run them to check
@@ -28,31 +28,45 @@ something; use `doctor.sh` and `test_kit.sh`.
 
 ## One release
 
-Before the run:
+The version is raised in a Ticket and lands through the Merge train; the Deploy only publishes.
+Nothing in the kit commits, pushes or touches a landing checkout.
 
-1. Commit the change on `main`. Write `docs/releases/v<next version>.md` (leave it uncommitted
-   or commit it).
-2. Write and commit the landing copy for the release in `../landing` (all three locales) when
-   the release needs it; leave `../landing` clean on `main`.
-3. Set `APP_IDENTITY` (Developer ID Application) and `NOTARY_PROFILE` (notarytool profile).
-4. Run `Scripts/release/doctor.sh`.
+1. **Release Ticket** «Release <App> <version>»: write `docs/releases/v<version>.md`, run
+   `Scripts/release/prepare.sh` (the next patch) or `Scripts/release/prepare.sh X.Y.Z`, and
+   commit `version.env`, the Swift version file and the notes. When the release changes what
+   the site says, the same Request has a Ticket in landing for the copy.
+2. **Merge train**: lands the Ticket on `main` and pushes it.
+3. **Deploy** («Выложить»): `Scripts/release_next.sh` with `APP_IDENTITY` and `NOTARY_PROFILE`
+   (check them first with `Scripts/release/doctor.sh`). It:
+   1. checks, before the build: no arguments; `APP_IDENTITY`, `NOTARY_PROFILE` and `GITHUB_REPO`;
+      branch `main`, a clean tree and, after `git fetch`, `HEAD` equal to `origin/main`;
+      `version.env` equal to `VERSION_SWIFT_FILE`; committed, non-empty notes; the version
+      greater than the latest GitHub release and (with Sparkle) the build number greater than
+      the published feeds;
+   2. runs `Scripts/release.sh`: the full test suite runs in the background in
+      `.build/release-tests` while the universal app builds, is checked and notarized; nothing
+      is installed or published unless the tests pass;
+   3. runs `Scripts/publish.sh`: the GitHub release with the archive, the checksums and (with
+      Sparkle) `appcast.xml`; then a read-only check that
+      `https://github.com/<repo>/releases/latest/download/appcast.xml` has the new build; then
+      the Homebrew cask.
+4. **Site**: for an app with `LANDING_SLUG`, `release_next.sh` ends with `RELEASE_SITE_DEPLOY`
+   (default `cm deploy landing`; empty turns it off). The site reads the feeds from the GitHub
+   releases when it builds. Without `cm` in `PATH` it prints the command to run and succeeds.
 
-Then run `Scripts/release_next.sh`. It:
+It prints `RELEASE_DONE` and the time of each stage. A failed run is started again with the
+same command; the state of the GitHub release decides what is left:
 
-1. checks everything that can fail before it changes a file: arguments, credentials, branch
-   and origin, clean trees, notes, the GitHub release and the live feed;
-2. raises the last version number and `BUILD_NUMBER` (and `VERSION_SWIFT_FILE`);
-3. runs `Scripts/release.sh`: the full test suite runs in the background in
-   `.build/release-tests` while the universal app builds, is checked and notarized; nothing
-   is installed or published unless the tests pass;
-4. commits `Release <App> <version>`, pushes `main`, runs `Scripts/publish.sh`;
-5. runs `Scripts/release/landing.sh`: `npm run deploy` (sync, build, test, upload, page
-   checks), commit and push of the landing checkout, then the app page and the live feed;
-6. prints `RELEASE_DONE` and the time of each stage.
+| GitHub release of the version | What `release_next.sh` does |
+| --- | --- |
+| none | build and publish |
+| draft | refuses: publish or delete the draft first |
+| published, cask stale | publishes only the cask (`homebrew.sh --publish`), no build |
+| published, cask current or no cask | refuses: `v<version> уже выпущена; сначала влейте Тикет Release с prepare.sh` |
 
-A failed run is started again with the same command. The mode comes from facts: no GitHub
-release of the current version means "build again", a published release with a stale feed
-means "finish the tail", otherwise "next version".
+When only the site step failed, run `cm deploy landing` again; `release_next.sh` refuses a
+version that is out. Without a local `dist/`, `homebrew.sh` takes the cask's sha256 from the digest of the archive in
+the published release.
 
 ## release.env
 
@@ -69,9 +83,9 @@ two keys are required.
 | `CHECKSUMS_FILE` | Checksum manifest in `dist/` and on GitHub | `SHA256SUMS.txt` |
 | `INSTALL_DIR` | Where releases are installed | `/Applications` |
 | `GITHUB_REPO` | `owner/name`; empty means local signed builds only | none |
-| `LANDING_SLUG` | Page `bobuk.io/apps/<slug>/`; empty skips the landing step | none |
+| `LANDING_SLUG` | Page `bobuk.io/apps/<slug>/` and the site feed; empty skips the site deploy | none |
+| `RELEASE_SITE_DEPLOY` | The command that publishes the site after a release (environment or `release.env`); empty turns it off | `cm deploy landing` |
 | `SPARKLE_ACCOUNT`, `SPARKLE_PUBLIC_KEY` | Keychain account and public EdDSA key; empty means no Sparkle | none |
-| `GITHUB_APPCAST` | `1` uploads `appcast.xml` to the GitHub release for old copies | `0` |
 | `HOMEBREW_CASK` | Cask name in `bobuk-io/homebrew-tap`; needs `Scripts/homebrew_cask.rb` | none |
 | `TEST_ARGS` | Extra `swift test` arguments | none |
 | `EXTRA_TESTS` | Other suites after `swift test`, run with `bash -c` | none |
