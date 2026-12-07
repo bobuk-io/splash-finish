@@ -6,16 +6,16 @@ import { pathToFileURL } from 'node:url';
 import { createConnection } from 'node:net';
 
 const dir = await mkdtemp(join(tmpdir(), 'splash-pi-question-test-'));
+const previousDisabled = process.env.SPLASH_FINISH_DISABLED;
 try {
   const source = await readFile('Sources/SplashFinish/Resources/Integrations/pi-questions.ts', 'utf8');
   const file = join(dir, 'questions.ts');
   await writeFile(file, source.replace('__EXECUTABLE_JSON__', JSON.stringify('/no/app')));
   const { registerQuestions, present } = await import(pathToFileURL(file).href);
-  const previousDisabled = process.env.SPLASH_FINISH_DISABLED;
   process.env.SPLASH_FINISH_DISABLED = '1';
   registerQuestions({ on() { assert.fail('disabled worker must not register lifecycle hooks'); }, events: { on() { assert.fail('disabled worker must not subscribe to questions'); } } });
-  if (previousDisabled === undefined) delete process.env.SPLASH_FINISH_DISABLED;
-  else process.env.SPLASH_FINISH_DISABLED = previousDisabled;
+  // Run the rest without the inherited value (CM Workers set it to 1); restore it in the final finally.
+  delete process.env.SPLASH_FINISH_DISABLED;
   // Capture uses full inherited IDs. Invalid and remote coordinates are omitted.
   const rexKeys = ['REX_SESSION', 'REX_BLOCK', 'REX_SERVER', 'SSH_CONNECTION', 'SSH_TTY'];
   const rexPrevious = rexKeys.map(key => process.env[key]);
@@ -151,4 +151,8 @@ try {
   });
   assert.equal(invalidAck, true); assert.equal(acceptedAfterRetry, true);
   console.log('PASS: pi-agent-ask lifecycle, concurrent forms, ack race, socket validation and fallback');
-} finally { await rm(dir, {recursive:true,force:true}); }
+} finally {
+  if (previousDisabled === undefined) delete process.env.SPLASH_FINISH_DISABLED;
+  else process.env.SPLASH_FINISH_DISABLED = previousDisabled;
+  await rm(dir, {recursive:true,force:true});
+}
