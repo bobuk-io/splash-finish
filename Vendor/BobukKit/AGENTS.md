@@ -9,8 +9,9 @@ BobukKit is the shared library of the native bobuk-io apps. It travels into ever
   it in `README.md` (catalog) and read **`COOKBOOK.md`** (copy-pasteable recipes, exact API
   signatures and known pitfalls; also vendored at `Vendor/BobukKit/COOKBOOK.md` in every app). Use
   it. If it almost fits, extend the kit; do not fork it in the app.
-- **Never edit `Vendor/BobukKit` or `Scripts/release` in an app.** Change the canonical checkout
-  `~/GitHub/bobuk.io/BobukKit`, then run `Scripts/sync.sh` and `Scripts/sync.sh --check`.
+- **Never edit `Vendor/BobukKit` or `Scripts/release` in an app.** Change the kit in this
+  repository. An app takes the landed kit with its own `Scripts/update_bobukkit.sh` (a fresh clone
+  of the kit, then `Scripts/sync.sh` on the app and `--check`).
 - **Windows:** `ChromeWindow`. Close and other window controls are `StripButton`s in its strip.
   A button with an `xmark`/`×` inside window content that closes the window is a bug.
 - **Panels:** `BobukPanel(kind:)`. It already closes on focus loss, Esc and ⌘W, routes
@@ -25,7 +26,8 @@ BobukKit is the shared library of the native bobuk-io apps. It travels into ever
 - **Tests:** every kit change has tests in `Tests/`. Tests never register real global hotkeys,
   write real Keychain items, run real `brew`, activate the app or show windows on screen.
 - After a kit change: `swift test`, `swift run BobukUIGallery <dir>` and look at the PNGs,
-  `Scripts/test_sync.sh`, `ReleaseKit/release/test_kit.sh` for release changes, raise `VERSION`,
-  sync all consumers, build and test each app.
+  `Scripts/test_sync.sh`, `ReleaseKit/release/test_kit.sh` for release changes, and raise
+  `VERSION`. A kit Ticket ends there; each app then copies the landed kit in a Ticket of its own
+  (`Scripts/update_bobukkit.sh`) and runs its own checks.
 - Keep documentation in English. Code is 0BSD; the release scripts keep their MIT attribution
   in the apps' `THIRD_PARTY_NOTICES.md`.

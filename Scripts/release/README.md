@@ -1,7 +1,7 @@
 # bobuk.io release kit
 
 One release scheme for every native `bobuk-io` app (Ting, Splash Finish, HAScS, lowkey).
-The files in `Scripts/release/` and the five entry points in `Scripts/` are identical in every
+The files in `Scripts/release/` and the six entry points in `Scripts/` are identical in every
 repository. The canonical copy is `BobukKit/ReleaseKit` (`release/` and `entry/`), next to the
 shared Swift package. Change it there, run `ReleaseKit/release/test_kit.sh`, then
 `BobukKit/Scripts/sync.sh` copies it into every app listed in `BobukKit/consumers.txt`, and
@@ -19,6 +19,7 @@ Never edit the copy in an app repository.
 | `Scripts/release/landing.sh` | Deploy bobuk.io, commit and push the landing checkout, check the page and the live feed. |
 | `Scripts/release/homebrew.sh [--publish]` | Print or publish the cask from `Scripts/homebrew_cask.rb`. |
 | `Scripts/package_app.sh [debug|release]` | Build and sign the app bundle (see Packaging). |
+| `Scripts/update_bobukkit.sh [--check] [ref]` | Copy BobukKit at `ref` (default `main`) from a fresh clone into the app, or only check the copies. |
 | `Scripts/release/doctor.sh` | Read-only readiness check: configuration, tools, identity, notary profile, Sparkle key, GitHub, landing. |
 | `Scripts/release/test_kit.sh` | Offline tests of the kit with mocks. Safe to run any time. |
 
