@@ -92,6 +92,7 @@ Commit the vendored snapshot with each app. Do not edit copies.
 Scripts/sync.sh                 # sync the package and the release kit into all consumers
 Scripts/sync.sh --check         # fail on missing/drifted copies; never write
 Scripts/sync.sh /path/to/app    # explicit consumer, including a fresh checkout
+<app>/Scripts/update_bobukkit.sh [ref]   # in an app: copy the kit from a fresh clone (no ../BobukKit)
 swift test                      # kit tests (no real hotkeys, Keychain items or brew)
 swift run BobukUIGallery /tmp/bobukkit-gallery   # offline renders of panels and windows
 Scripts/test_sync.sh            # offline sync safety tests
@@ -109,9 +110,11 @@ without an upstream checkout; every app runs it as a release `EXTRA_TESTS` suite
 
 `ReleaseKit/release` and `ReleaseKit/entry` are the canonical release scripts of every app
 (see `ReleaseKit/release/README.md`). `Scripts/sync.sh` copies them into `<app>/Scripts/release`
-(marked by `.bobukkit-release`) and the five entry points (including `package_app.sh`) into `<app>/Scripts`, for apps with a
-`release.env`. App facts (`release.env`, `version.env`, `Info.extra.plist`, `App.entitlements`, `homebrew_cask.rb`,
-`check_bundle.swift`) stay in the app. `doctor.sh` checks the copies against `../BobukKit`.
+(marked by `.bobukkit-release`) and the six entry points (including `package_app.sh` and
+`update_bobukkit.sh`) into `<app>/Scripts`, for apps with a `release.env`. App facts (`release.env`,
+`version.env`, `Info.extra.plist`, `App.entitlements`, `homebrew_cask.rb`, `check_bundle.swift`) stay in
+the app. `doctor.sh` checks the copies against `../BobukKit`, or, without that checkout, against the
+kit's `main` through `Scripts/update_bobukkit.sh --check`.
 
 ## Changing the kit
 

@@ -47,6 +47,9 @@ fi
 KIT="$ROOT/../BobukKit"
 if [[ -x "$KIT/Scripts/sync.sh" ]]; then
   check "release kit and Vendor/BobukKit match ../BobukKit" bash "$KIT/Scripts/sync.sh" --check "$ROOT"
+elif [[ -x "$ROOT/Scripts/update_bobukkit.sh" ]]; then
+  # No sibling checkout (a CM slot, a fresh clone): check against the kit's main.
+  check "release kit and Vendor/BobukKit match BobukKit main" bash "$ROOT/Scripts/update_bobukkit.sh" --check
 fi
 if ((problems > 0)); then echo "DOCTOR: $problems problem(s)"; exit 1; fi
 echo "DOCTOR: ready"
