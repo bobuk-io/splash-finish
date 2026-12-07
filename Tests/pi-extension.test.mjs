@@ -5,16 +5,16 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const temp = await mkdtemp(join(tmpdir(), 'splash-finish-pi-'));
+const previousDisabled = process.env.SPLASH_FINISH_DISABLED;
 try {
   const source = await readFile('Sources/SplashFinish/Resources/Integrations/pi.ts', 'utf8');
   const file = join(temp, 'extension.ts');
   await writeFile(file, source.replace('__EXECUTABLE_JSON__', JSON.stringify('/no/such/binary')));
   const { register } = await import(pathToFileURL(file).href);
-  const previousDisabled = process.env.SPLASH_FINISH_DISABLED;
   process.env.SPLASH_FINISH_DISABLED = '1';
   register({ on() { assert.fail('disabled worker must not register lifecycle hooks'); } });
-  if (previousDisabled === undefined) delete process.env.SPLASH_FINISH_DISABLED;
-  else process.env.SPLASH_FINISH_DISABLED = previousDisabled;
+  // Run the rest without the inherited value (CM Workers set it to 1); restore it in the final finally.
+  delete process.env.SPLASH_FINISH_DISABLED;
   const handlers = {};
   const calls = [];
   register({ on(name, handler) { handlers[name] = handler; } }, async notice => calls.push(notice));
@@ -212,5 +212,7 @@ try {
   } finally { delete globalThis[AUTONOMY]; }
   console.log('PASS: pi lifecycle, approval prompts, completion, error, abort, deduplication, subagent filtering and Selecta autonomy');
 } finally {
+  if (previousDisabled === undefined) delete process.env.SPLASH_FINISH_DISABLED;
+  else process.env.SPLASH_FINISH_DISABLED = previousDisabled;
   await rm(temp, { recursive: true, force: true });
 }
