@@ -173,6 +173,7 @@ private func resizeSettings(bodyHeight: CGFloat) {
 Key `ChromeWindow` rules:
 - Always host SwiftUI via `window.setContent(view)` or `ChromeWindow.hosting(view)` (`safeAreaRegions = []` removes the 9pt hidden-titlebar inset).
 - Add window controls with `StripButton(glyph: .reload, label: "Reload · ⌘R") { _ in ... }` passed to `leading:`/`trailing:` or `strip.addTrailing(_:)`.
+- Changing `glyph` on a visible window turns the old glyph out and the new one in (0.2 s; instant off screen and with Reduce Motion), so a ⌘-held X → Q swap is seen. Hide a button with `isHidden`: the strip's stack closes the gap.
 - `ChromeWindow(theme:)` automatically calls `bindTheme(theme)`, keeping `chromeStyle`, `accentBar`, `strip`, `separator`, and `appearance` live-synced.
 - If the app's File menu handles ⌘W (e.g., hiding vs closing), set `closesOnCommandW = false`. If hosting a `WKWebView` with a live Edit menu, set `routesEditCommands = false`.
 - Inside SwiftUI content that needs to close its own window, attach `.windowReference(ref)` and call `ref.close()`.

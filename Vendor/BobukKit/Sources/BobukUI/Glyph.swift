@@ -7,12 +7,14 @@ import SwiftUI
 public enum Glyph: String, CaseIterable, Sendable {
     /// A cross: close or hide a window, dismiss a row.
     case close
-    /// A small round "q": close for good (lowkey closes a site and its session).
+    /// A "Q" whose tail crosses the ring: close for good (lowkey closes a site and its session).
     case terminate
     case back
     case forward
     /// An arrow to a bar (⇤): back to the start page.
     case start
+    /// An arrow down into a tray: save or download (lowkey's Save as PDF).
+    case download
     case lock
     case reload
     case plus
@@ -46,8 +48,9 @@ public enum Glyph: String, CaseIterable, Sendable {
             line((4, 4), (12, 12))
             line((12, 4), (4, 12))
         case .terminate:
-            circle(7, 7, 4.5)
-            line((10.2, 10.2), (13.5, 13.5))
+            circle(7.5, 7.5, 5)
+            // The tail starts inside the ring and crosses it, so it reads as a Q, not a magnifier.
+            line((8.9, 9.7), (13, 13.4))
         case .back:
             line((10, 3), (5, 8), (10, 13))
         case .forward:
@@ -56,6 +59,10 @@ public enum Glyph: String, CaseIterable, Sendable {
             line((3, 3), (3, 13))
             line((13.5, 8), (6, 8))
             line((9.5, 4.5), (6, 8), (9.5, 11.5))
+        case .download:
+            line((8, 2.5), (8, 10))
+            line((4.8, 6.8), (8, 10), (11.2, 6.8))
+            line((3, 10.5), (3, 13.5), (13, 13.5), (13, 10.5))
         case .lock:
             path.addRoundedRect(in: CGRect(x: origin.x + 4 * scale, y: origin.y + 7 * scale, width: 8 * scale, height: 7 * scale),
                                 cornerWidth: 1.5 * scale, cornerHeight: 1.5 * scale)

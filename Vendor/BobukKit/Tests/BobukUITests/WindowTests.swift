@@ -247,6 +247,49 @@ import Testing
         #expect(Glyph.lineWidth(for: CGRect(x: 0, y: 0, width: 8, height: 8)) == 0.8)
     }
 
+    /// The Q's tail starts inside the ring and ends outside it, so it is not a magnifier.
+    @Test func terminateTailCrossesTheRing() {
+        let box = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let path = Glyph.terminate.path(in: box)
+        var points: [CGPoint] = []
+        path.applyWithBlock { element in
+            let type = element.pointee.type
+            if type == .moveToPoint || type == .addLineToPoint { points.append(element.pointee.points[0]) }
+        }
+        let tail = points.suffix(2)
+        let ring = path.boundingBoxOfPath
+        let center = CGPoint(x: 7.5, y: 7.5), radius: CGFloat = 5
+        func distance(_ point: CGPoint) -> CGFloat { hypot(point.x - center.x, point.y - center.y) }
+        #expect(tail.count == 2 && distance(tail.first!) < radius - 1 && distance(tail.last!) > radius + 1)
+        #expect(box.contains(ring))
+    }
+
+    @MainActor @Test func stripButtonTurnsBetweenGlyphsAndReverses() {
+        let button = StripButton(glyph: .close, label: "Hide")
+        // Off screen a change is immediate.
+        button.glyph = .terminate
+        #expect(button.glyphTransition == nil)
+
+        var now: CFTimeInterval = 100
+        button.clock = { now }
+        button.animatesOffscreen = true
+        let duration = StripButton.glyphTransitionDuration
+        button.glyph = .close
+        #expect(button.glyphTransition?.from == .terminate)
+        #expect(button.glyphTransitionProgress(at: 100) == 0)
+        #expect(abs(button.glyphTransitionProgress(at: 100 + duration / 2)! - 0.5) < 0.001)
+        #expect(button.glyphTransitionProgress(at: 100 + duration) == nil)
+
+        // Changed back a quarter of the way: the reverse turn starts three quarters done.
+        now = 100 + duration / 4
+        button.glyph = .terminate
+        #expect(button.glyphTransition?.from == .close)
+        #expect(abs(button.glyphTransitionProgress(at: now)! - 0.75) < 0.001)
+        // A change to a third glyph starts from the beginning.
+        button.glyph = .back
+        #expect(button.glyphTransitionProgress(at: now) == 0)
+    }
+
     @Test func paletteHelpers() {
         let color = NSColor(hex: 0x885500).usingColorSpace(.sRGB)!
         #expect(abs(color.redComponent - 0x88 / 255.0) < 0.001)

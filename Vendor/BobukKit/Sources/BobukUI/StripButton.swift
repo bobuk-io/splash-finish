@@ -9,7 +9,16 @@ import AppKit
         case automatic, normal, destructive
     }
 
-    public var glyph: Glyph { didSet { needsDisplay = true } }
+    /// On a visible window a change turns the old glyph out and the new one in (X ⇄ Q while ⌘ is
+    /// held); hidden windows and Reduce Motion switch at once.
+    public var glyph: Glyph {
+        didSet {
+            guard glyph != oldValue else { return }
+            if animatesGlyphChange { beginGlyphTransition(from: oldValue, at: clock()) }
+            else { endGlyphTransition() }
+            needsDisplay = true
+        }
+    }
     /// Tooltip and accessibility label; include the shortcut: "Close · ⌘W".
     public var label: String { didSet { toolTip = label } }
     public var isEnabled = true { didSet { needsDisplay = true } }
@@ -19,7 +28,16 @@ import AppKit
     /// Explicit colors; nil uses the enclosing `ChromeWindow`'s style, then `.system`.
     public var style: ChromeStyle? { didSet { needsDisplay = true } }
 
+    /// Seconds a glyph change takes: quick, but long enough to see.
+    public static let glyphTransitionDuration: CFTimeInterval = 0.2
+
     private var hovering = false
+    /// The glyph being replaced and when the change started.
+    private(set) var glyphTransition: (from: Glyph, start: CFTimeInterval)?
+    private var transitionTimer: Timer?
+    /// Tests animate buttons that are not on screen, on their own clock.
+    var animatesOffscreen = false
+    var clock: () -> CFTimeInterval = CACurrentMediaTime
     private var pressed = false
     private var trackingArea: NSTrackingArea?
 
@@ -78,6 +96,42 @@ import AppKit
         if fire { onPress?(event.modifierFlags) }
     }
 
+    var animatesGlyphChange: Bool {
+        (animatesOffscreen || window?.isVisible == true) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    func beginGlyphTransition(from old: Glyph, at now: CFTimeInterval) {
+        var start = now
+        // Changed back before the turn finished (⌘ tapped): reverse from where it is.
+        if let current = glyphTransition, current.from == glyph, let progress = glyphTransitionProgress(at: now) {
+            start = now - (1 - progress) * Self.glyphTransitionDuration
+        }
+        glyphTransition = (old, start)
+        guard transitionTimer == nil, !animatesOffscreen else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { return timer.invalidate() }
+                if self.glyphTransitionProgress(at: self.clock()) == nil { self.endGlyphTransition() }
+                self.needsDisplay = true
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        transitionTimer = timer
+    }
+
+    /// Linear progress of the current change, 0…1; nil when none is running.
+    func glyphTransitionProgress(at now: CFTimeInterval) -> CGFloat? {
+        guard let transition = glyphTransition else { return nil }
+        let progress = (now - transition.start) / Self.glyphTransitionDuration
+        return progress < 1 ? max(0, CGFloat(progress)) : nil
+    }
+
+    private func endGlyphTransition() {
+        glyphTransition = nil
+        transitionTimer?.invalidate()
+        transitionTimer = nil
+    }
+
     /// The color the glyph is drawn in now.
     func glyphColor() -> NSColor {
         let style = resolvedStyle
@@ -93,8 +147,28 @@ import AppKit
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0), xRadius: 3, yRadius: 3).fill()
         }
         let side = min(bounds.height - 2, ChromeMetrics.glyphSide)
-        glyph.draw(in: NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side),
-                   color: glyphColor())
+        let rect = NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+        let color = glyphColor()
+        guard let transition = glyphTransition, let linear = glyphTransitionProgress(at: clock()) else {
+            glyph.draw(in: rect, color: color)
+            return
+        }
+        // Ease out: the old glyph turns away and shrinks while the new one turns in and grows.
+        let t = 1 - pow(1 - linear, 3)
+        Self.draw(transition.from, in: rect, color: color, alpha: 1 - t, angle: .pi / 2 * t, scale: 1 - 0.45 * t)
+        Self.draw(glyph, in: rect, color: color, alpha: t, angle: -.pi / 2 * (1 - t), scale: 0.55 + 0.45 * t)
+    }
+
+    private static func draw(_ glyph: Glyph, in rect: NSRect, color: NSColor, alpha: CGFloat, angle: CGFloat, scale: CGFloat) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.setAlpha(alpha)
+        context.translateBy(x: rect.midX, y: rect.midY)
+        context.rotate(by: angle)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -rect.midX, y: -rect.midY)
+        glyph.draw(in: rect, color: color)
+        context.restoreGState()
     }
 
     // Accessibility: a plain button.
