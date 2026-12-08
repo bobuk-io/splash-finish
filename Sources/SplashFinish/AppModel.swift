@@ -197,6 +197,47 @@ import SplashFinishCore
         persistTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
+    // MARK: - Local MCP endpoint
+
+    static let mcpHTTPKey = "mcpHTTPEnabled"
+    @ObservationIgnored private var mcpHTTP: MCPHTTPServer?
+    /// The endpoint's URL while it runs.
+    private(set) var mcpHTTPURL: String?
+    private(set) var mcpHTTPError: String?
+    /// Off until the person turns it on in Integrations.
+    var mcpHTTPEnabled: Bool { UserDefaults.standard.bool(forKey: Self.mcpHTTPKey) }
+
+    func setMCPHTTP(enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.mcpHTTPKey)
+        if enabled { startMCPHTTP() } else { stopMCPHTTP() }
+    }
+    func startMCPHTTPIfEnabled() { if mcpHTTPEnabled { startMCPHTTP() } }
+    /// Serves `ask_choice` on 127.0.0.1 with the token from Application Support. The app shows
+    /// the card itself, so a call needs no deep link.
+    private func startMCPHTTP() {
+        guard mcpHTTP == nil else { return }
+        do {
+            let token = try MCPToken.load()
+            let configuration = MCP.Configuration(version: AppBundle.version, launch: { [weak self] id in
+                Task { @MainActor in self?.openQuestion(id: id) }
+                return true
+            })
+            let server = MCPHTTPServer(configuration: configuration, token: token)
+            try server.start()
+            mcpHTTP = server; mcpHTTPURL = server.url; mcpHTTPError = nil
+        } catch {
+            mcpHTTPURL = nil
+            mcpHTTPError = error.localizedDescription
+            logger.error("MCP endpoint: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+    /// Stops the endpoint; open calls are dropped and their cards close.
+    func stopMCPHTTP() {
+        guard let server = mcpHTTP else { mcpHTTPError = nil; return }
+        mcpHTTP = nil; mcpHTTPURL = nil; mcpHTTPError = nil
+        DispatchQueue.global().async { server.stop() }
+    }
+
     /// Write immediately, e.g. before the app terminates.
     func flush() {
         persistTimer?.invalidate(); persistTimer = nil
