@@ -307,6 +307,8 @@ import SplashFinishCore
     func stopMCPHTTP() {
         guard let server = mcpHTTP else { mcpHTTPError = nil; return }
         mcpHTTP = nil; mcpHTTPURL = nil; mcpHTTPError = nil
+        // Free the port now, so turning the endpoint on again cannot find it in use; close cards in the background.
+        server.stopListening()
         DispatchQueue.global().async { server.stop() }
     }
 

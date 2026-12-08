@@ -210,6 +210,66 @@ final class MCPHTTPTests: XCTestCase {
         XCTAssertEqual(post(["jsonrpc": "2.0", "id": 2, "method": "ping"], token: token, session: session)?.status, 200)
     }
 
+    // notifications/cancelled ends the cancelled SSE request at once, with no answer, and closes its card.
+    func testCancelledCallEndsItsRequestWithNoAnswer() throws {
+        let sawClosed = expectation(description: "card closed")
+        let app = WatchingQuestionApp(directory: directory) { _, connection in
+            XCTAssertEqual(connection.readObject()?["type"] as? String, "closed")
+            sawClosed.fulfill()
+        }
+        defer { app.stop() }
+        let session = try initialize()
+        let waiting = try XCTUnwrap(RawHTTPRequest(port: server.port))
+        defer { waiting.close() }
+        waiting.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json",
+                               "Accept": "application/json, text/event-stream", "Mcp-Session-Id": session],
+                     body: try JSONSerialization.data(withJSONObject: askChoice(id: 7)))
+        XCTAssertTrue(waitUntil { app.connections == 1 })
+        let cancelled = post(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 7, "reason": "user"]],
+                             token: token, session: session)
+        XCTAssertEqual(cancelled?.status, 202)
+        let started = Date()
+        let reply = try XCTUnwrap(waiting.readAll(timeout: 3), "the cancelled request stayed open")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1) // Before the first keepalive.
+        XCTAssertEqual(reply.headers["content-type"], "text/event-stream")
+        XCTAssertFalse(String(decoding: reply.body, as: UTF8.self).contains("data: "), "no answer is sent")
+        wait(for: [sawClosed], timeout: 10)
+    }
+
+    // Stop frees the port at once: start, stop, start on the same fixed port.
+    func testStartStopStartOnTheSamePort() throws {
+        let port = server.port
+        server.stop()
+        let configuration = MCP.Configuration(timeout: 30, connectTimeout: 5, progressInterval: 1, socketDirectory: directory,
+                                              environment: [:], version: "1.2.3", launch: { _ in true })
+        for _ in 0..<3 {
+            let again = MCPHTTPServer(configuration: configuration, token: token)
+            XCTAssertNoThrow(try again.start(port: port))
+            XCTAssertEqual(again.port, port)
+            again.stop()
+        }
+        try server.start(port: port)
+        XCTAssertEqual(post(["jsonrpc": "2.0", "id": 1, "method": "ping"], token: token)?.status, 200)
+    }
+
+    // A stateless call (no Mcp-Session-Id) waiting during stop() has its card closed.
+    func testStopClosesTheCardOfAStatelessCall() throws {
+        let sawClosed = expectation(description: "card closed")
+        let app = WatchingQuestionApp(directory: directory) { _, connection in
+            XCTAssertEqual(connection.readObject()?["type"] as? String, "closed")
+            sawClosed.fulfill()
+        }
+        defer { app.stop() }
+        let waiting = try XCTUnwrap(RawHTTPRequest(port: server.port))
+        defer { waiting.close() }
+        waiting.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json", "Accept": "application/json"],
+                     body: try JSONSerialization.data(withJSONObject: askChoice(id: 1)))
+        XCTAssertTrue(waitUntil { app.connections == 1 })
+        server.stop()
+        wait(for: [sawClosed], timeout: 10)
+        XCTAssertNil(waiting.readAll(timeout: 3).flatMap { json($0.body)?["result"] })
+    }
+
     func testDeletingTheSessionClosesItsCards() throws {
         let sawClosed = expectation(description: "card closed")
         let app = WatchingQuestionApp(directory: directory) { _, connection in

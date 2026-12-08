@@ -67,10 +67,14 @@ public final class MCPHTTPServer: @unchecked Sendable {
     public let configuration: MCP.Configuration
     private let token: [UInt8]
     private let lock = NSLock()
+    /// Held for the whole of `start` and `stopListening`, so a start never overlaps a stop.
+    private let lifecycle = NSLock()
     private var listener: Int32 = -1
     private var wake: [Int32] = [-1, -1]
+    private var acceptStopped: DispatchSemaphore?
     private var sessions = [String: (session: MCPSession, used: Date)]()
-    private var channels = [ObjectIdentifier: (session: String?, channel: Channel)]()
+    /// Waiting requests: their session id and the key of their JSON-RPC id.
+    private var channels = [ObjectIdentifier: (session: String?, request: String?, channel: Channel)]()
     private var connections = 0
     public private(set) var port: UInt16 = 0
 
@@ -84,6 +88,7 @@ public final class MCPHTTPServer: @unchecked Sendable {
 
     /// Binds 127.0.0.1:`port` (0 picks a free port) and starts accepting.
     public func start(port requested: UInt16 = MCPHTTPServer.defaultPort) throws {
+        lifecycle.lock(); defer { lifecycle.unlock() }
         lock.lock(); defer { lock.unlock() }
         guard listener < 0 else { return }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -109,29 +114,44 @@ public final class MCPHTTPServer: @unchecked Sendable {
         }
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { close(fd); throw EventError.invalid("Could not create a pipe") }
-        listener = fd; wake = pipeFDs; port = UInt16(bigEndian: actual.sin_port)
-        let thread = Thread { [weak self] in self?.acceptLoop(listener: fd, wake: pipeFDs[0]) }
+        let stopped = DispatchSemaphore(value: 0)
+        listener = fd; wake = pipeFDs; acceptStopped = stopped; port = UInt16(bigEndian: actual.sin_port)
+        // The loop holds the server strongly until `stopListening` ends it.
+        let thread = Thread { self.acceptLoop(listener: fd, wake: pipeFDs[0], stopped: stopped) }
         thread.start()
     }
 
-    /// Stops listening, drops every request and session, and closes their cards.
-    public func stop() {
+    /// Closes the listening socket and returns once it is closed, so the port is free for the
+    /// next `start`. Fast: it does not wait for cards. Waiting requests and sessions stay until `stop`.
+    public func stopListening() {
+        lifecycle.lock(); defer { lifecycle.unlock() }
         lock.lock()
-        let fd = listener, pipeFDs = wake
-        listener = -1; wake = [-1, -1]
-        let open = sessions.values.map(\.session)
-        sessions.removeAll()
-        let waiting = channels.values.map(\.channel)
+        let fd = listener, pipeFDs = wake, stopped = acceptStopped
+        listener = -1; wake = [-1, -1]; acceptStopped = nil
         lock.unlock()
         guard fd >= 0 else { return }
         var byte: UInt8 = 1
         _ = Darwin.write(pipeFDs[1], &byte, 1)
+        stopped?.wait() // The accept loop has closed the listener and the read end of the pipe.
+        close(pipeFDs[1])
+    }
+
+    /// Stops listening, drops every request and session, and closes their cards.
+    /// The port is free when it returns; it waits up to 3 seconds for each session's cards.
+    public func stop() {
+        stopListening()
+        lock.lock()
+        let open = sessions.values.map(\.session)
+        sessions.removeAll()
+        let waiting = channels.values.map(\.channel)
+        lock.unlock()
+        // A stateless call cancels its own session when its channel is aborted.
         waiting.forEach { $0.abort() }
         open.forEach { $0.close(wait: 3) }
     }
 
-    private func acceptLoop(listener: Int32, wake: Int32) {
-        defer { close(listener); close(wake) }
+    private func acceptLoop(listener: Int32, wake: Int32, stopped: DispatchSemaphore) {
+        defer { close(listener); close(wake); stopped.signal() }
         while true {
             var fds = [pollfd(fd: listener, events: Int16(POLLIN), revents: 0), pollfd(fd: wake, events: Int16(POLLIN), revents: 0)]
             let result = poll(&fds, 2, -1)
@@ -335,6 +355,14 @@ public final class MCPHTTPServer: @unchecked Sendable {
         }
         guard isRequest else {
             session.handle(object, respond: { _ in })
+            // A cancelled call of a stored session: end its waiting request at once, with no answer.
+            if let sessionID, object["method"] as? String == "notifications/cancelled",
+               let params = object["params"] as? [String: Any], let request = MCP.key(for: params["requestId"]) {
+                lock.lock()
+                let cancelled = channels.values.filter { $0.session == sessionID && $0.request == request }.map(\.channel)
+                lock.unlock()
+                cancelled.forEach { $0.abort() }
+            }
             var headers = cors; headers["Content-Length"] = "0"
             _ = Self.write(fd, Self.response(status: 202, headers: headers, body: Data()))
             return
@@ -343,7 +371,7 @@ public final class MCPHTTPServer: @unchecked Sendable {
         let streams = object["method"] as? String == "tools/call" && accept.contains("text/event-stream")
         let channel = Channel()
         let key = ObjectIdentifier(channel)
-        lock.lock(); channels[key] = (sessionID, channel); lock.unlock()
+        lock.lock(); channels[key] = (sessionID, MCP.key(for: id), channel); lock.unlock()
         defer { lock.lock(); channels.removeValue(forKey: key); lock.unlock() }
         session.handle(object, respond: { channel.push($0, final: true) }, notify: { channel.push($0, final: false) })
 
@@ -363,12 +391,14 @@ public final class MCPHTTPServer: @unchecked Sendable {
                 // The request went away: close the card and send nothing.
                 session.cancel(requestID: id); return
             case .aborted:
-                return
+                // Stop, a deleted session or notifications/cancelled. Cancelling an ended call does nothing;
+                // it closes the card of a stateless call, whose session nobody else holds.
+                session.cancel(requestID: id); return
             case .idle:
                 if streams {
                     guard Self.write(fd, Data(": waiting for the person\n\n".utf8)) else { session.cancel(requestID: id); return }
-                    lastWrite = Date()
                 }
+                lastWrite = Date() // Without SSE too, so the next wait is a full interval and not a 50 ms poll.
             case .messages(let messages):
                 for (message, final) in messages {
                     if streams {
