@@ -543,3 +543,155 @@ public struct IntegrationInstaller {
         }
     }
 }
+
+// MARK: - Local model and chat apps (MCP)
+
+/// Apps that run `splash-finish mcp`. They are installed only when asked for by name:
+/// `install-skills` with all agents leaves them out; `uninstall-skills` with all removes LM Studio.
+public enum LocalAppKind: String, CaseIterable, Sendable {
+    case lmstudio
+    case claudeDesktop = "claude-desktop"
+
+    public var displayName: String {
+        switch self {
+        case .lmstudio: return "LM Studio"
+        case .claudeDesktop: return "Claude Desktop"
+        }
+    }
+}
+
+public struct LocalAppStatus: Identifiable, Sendable {
+    public var id: String { app.rawValue }
+    public var app: LocalAppKind
+    public var state: IntegrationState
+    public var detail: String
+    public init(app: LocalAppKind, state: IntegrationState, detail: String) {
+        self.app = app; self.state = state; self.detail = detail
+    }
+}
+
+public extension IntegrationInstaller {
+    static let mcpServerName = "splash-finish"
+
+    /// `~/.lmstudio/mcp.json`.
+    var lmStudioConfig: URL { home.appendingPathComponent(".lmstudio/mcp.json") }
+    /// Where the Claude Desktop bundle is built: `Application Support/Splash Finish/splash-finish.mcpb`.
+    var claudeDesktopBundle: URL { AppPaths.splashFinish(environment: environment, home: home).file(MCPBundle.fileName) }
+
+    /// The stdio server entry every MCP client config uses.
+    var mcpServerEntry: [String: Any] { ["command": executable, "args": ["mcp"]] }
+
+    /// What to paste into an app that adds MCP servers only in its own window (Bionic,
+    /// Unsloth Studio): a local command with its arguments.
+    var stdioSnippet: String { "Command: \(executable)\nArguments: mcp" }
+
+    /// The same for the local HTTP endpoint. The client's request timeout must outlast a question.
+    static func httpSnippet(url: String, token: String, timeout: TimeInterval = MCP.defaultTimeout) -> String {
+        """
+        URL: \(url)
+        Header: Authorization: Bearer \(token)
+        Request timeout: \(MCPHTTPServer.recommendedClientTimeout(for: timeout)) seconds or more
+        """
+    }
+
+    /// An entry this app wrote: this app's executable (at any path) running `mcp`.
+    func isManagedMCPEntry(_ value: Any?) -> Bool {
+        guard let entry = value as? [String: Any], let command = entry["command"] as? String,
+              URL(fileURLWithPath: command).lastPathComponent == URL(fileURLWithPath: executable).lastPathComponent,
+              (entry["args"] as? [String])?.first == "mcp", entry["url"] == nil else { return false }
+        return true
+    }
+
+    func localAppStatus(_ app: LocalAppKind) -> LocalAppStatus {
+        switch app {
+        case .lmstudio:
+            do {
+                let config = try mcpServers(in: lmStudioConfig)
+                guard let entry = config.servers[Self.mcpServerName] else {
+                    return .init(app: app, state: .notInstalled, detail: "Adds the splash-finish server to ~/.lmstudio/mcp.json.")
+                }
+                guard isManagedMCPEntry(entry) else {
+                    return .init(app: app, state: .error, detail: "~/.lmstudio/mcp.json has a splash-finish server that Splash Finish did not write; it is left alone.")
+                }
+                guard (entry as? NSDictionary)?.isEqual(to: mcpServerEntry) == true else {
+                    return .init(app: app, state: .updateAvailable, detail: "The splash-finish server points to another copy of the app. Install to update.")
+                }
+                return .init(app: app, state: .installed, detail: "Installed in ~/.lmstudio/mcp.json. Turn on splash-finish for the chat and use a model that can call tools.")
+            } catch {
+                return .init(app: app, state: .error, detail: error.localizedDescription)
+            }
+        case .claudeDesktop:
+            let built = FileManager.default.fileExists(atPath: claudeDesktopBundle.path)
+            return .init(app: app, state: built ? .installed : .notInstalled,
+                         detail: "Builds splash-finish.mcpb and opens it in Claude. Confirm the install in Claude's dialog; remove it in Claude → Settings → Extensions.")
+        }
+    }
+
+    /// Installs or removes the MCP server for `apps`. `open` opens the built Claude Desktop bundle.
+    func runLocalApps(install: Bool, apps: [LocalAppKind], version: String,
+                      open: (URL) throws -> Void) throws -> [String] {
+        guard !apps.isEmpty else { return [] }
+        let lock = try FileLock(url: AppPaths.splashFinish(environment: environment, home: home).file("skills.lock"),
+                                busyMessage: Splash.busyMessage)
+        return try withExtendedLifetime(lock) {
+            // Check every file before changing the first.
+            if apps.contains(.lmstudio) { try patchMCPServers(lmStudioConfig, install: install, dryRun: true) }
+            var messages = [String]()
+            for app in apps {
+                switch (app, install) {
+                case (.lmstudio, true):
+                    try patchMCPServers(lmStudioConfig, install: true)
+                    messages.append("Installed lmstudio MCP server (splash-finish in ~/.lmstudio/mcp.json)")
+                    messages.append("LM Studio: turn on splash-finish for the chat and use a model that can call tools.")
+                case (.lmstudio, false):
+                    try patchMCPServers(lmStudioConfig, install: false)
+                    messages.append("Removed lmstudio MCP server")
+                case (.claudeDesktop, true):
+                    try MCPBundle.build(executable: executable, version: version, to: claudeDesktopBundle)
+                    try open(claudeDesktopBundle)
+                    messages.append("Built \(claudeDesktopBundle.path) and opened it in Claude")
+                    messages.append("Claude Desktop: confirm the install in Claude's dialog. Remove it in Claude → Settings → Extensions.")
+                case (.claudeDesktop, false):
+                    if FileManager.default.fileExists(atPath: claudeDesktopBundle.path) {
+                        try FileManager.default.removeItem(at: claudeDesktopBundle)
+                    }
+                    messages.append("Removed claude-desktop bundle")
+                    messages.append("Claude Desktop: remove Splash Finish in Claude → Settings → Extensions.")
+                }
+            }
+            return messages
+        }
+    }
+
+    private func mcpServers(in url: URL) throws -> (config: [String: Any], servers: [String: Any]) {
+        let config = try readObject(url)
+        if let servers = config["mcpServers"], !(servers is [String: Any]) {
+            throw EventError.invalid("Invalid mcpServers object: \(url.path)")
+        }
+        return (config, config["mcpServers"] as? [String: Any] ?? [:])
+    }
+
+    /// Same rules as the hooks: keep other servers, refuse an entry someone else wrote,
+    /// back up before a change, and leave the file alone when nothing changes.
+    private func patchMCPServers(_ url: URL, install: Bool, dryRun: Bool = false) throws {
+        if !install && !FileManager.default.fileExists(atPath: url.path) { return }
+        let before = try? Data(contentsOf: url)
+        var (config, servers) = try mcpServers(in: url)
+        if let existing = servers[Self.mcpServerName], !isManagedMCPEntry(existing) {
+            if !install { return }
+            throw EventError.invalid("Refusing to change the splash-finish server that Splash Finish did not write: \(url.path)")
+        }
+        if install { servers[Self.mcpServerName] = mcpServerEntry } else { servers.removeValue(forKey: Self.mcpServerName) }
+        if before == nil && !install { return }
+        config["mcpServers"] = servers
+        if let before, let old = try? JSONSerialization.jsonObject(with: before) as? NSDictionary, old.isEqual(to: config) { return }
+        if dryRun { return }
+        guard (try? Data(contentsOf: url)) == before else { throw EventError.invalid("Configuration changed while installing: \(url.path); retry") }
+        if let before {
+            try SafeFile.write(before, to: url.appendingPathExtension("splash-finish-backup-" + UUID().uuidString))
+            pruneBackups(of: url, keeping: 3)
+        }
+        let after = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data([10])
+        try SafeFile.write(after, to: url)
+    }
+}

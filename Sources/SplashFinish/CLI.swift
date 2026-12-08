@@ -20,6 +20,8 @@ import SplashFinishCore
       doctor                       Diagnose agent integrations
       install-skills               Install agent skills, hooks and extensions
       uninstall-skills             Remove only Splash Finish integrations
+      mcp [--timeout N]            MCP server with the ask_choice tool on stdin/stdout;
+                                   N seconds to wait for an answer, 30-86400 (default 900)
       version                      Print the version
 
     notify options:
@@ -35,6 +37,9 @@ import SplashFinishCore
 
     install-skills / uninstall-skills options:
       --agent all|claude|codex|copilot|agy|pi|omp   Default: all
+      --agent lmstudio             Add the MCP server to ~/.lmstudio/mcp.json
+      --agent claude-desktop       Build splash-finish.mcpb and open it in Claude
+                                   (all installs neither; uninstall with all removes LM Studio)
       --questions on|off           install-skills only: answer Claude Code's AskUserQuestion
                                    in Splash Finish. Off on a first install; a reinstall
                                    without it keeps the current state.
@@ -43,6 +48,7 @@ import SplashFinishCore
       splash-finish install-skills
       splash-finish notify --agent Codex --task auth --title 'Authentication fixed'
       splash-finish install-skills --agent claude --questions on
+      splash-finish install-skills --agent lmstudio
       splash-finish uninstall-skills --agent pi
 
     Hooks are observers, not permission gates. The optional Claude Code question hook
@@ -74,11 +80,38 @@ import SplashFinishCore
     /// SwiftPM's resource bundle, found without `Bundle.module` and its build-directory fallback.
     nonisolated static let resourceBundleName = "SplashFinish_SplashFinish.bundle"
     static var resources: Bundle? { AppBundle.resourceBundle(named: resourceBundleName) }
+    /// Tests point the installer at a temporary HOME and environment.
+    static var installerContext: (home: URL, environment: [String: String])?
     static func integrationInstaller() throws -> IntegrationInstaller {
         guard let resources = resources?.url(forResource: "Integrations", withExtension: nil) else {
             throw EventError.invalid("Integration resources are missing; reinstall the app")
         }
+        if let context = installerContext {
+            return IntegrationInstaller(home: context.home, environment: context.environment,
+                                        executable: executable, resources: resources)
+        }
         return IntegrationInstaller(executable: executable, resources: resources)
+    }
+    /// Opens a file with its app, e.g. the .mcpb in Claude. Tests replace it.
+    static var openFile: (URL) throws -> Void = { url in
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = [url.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw EventError.invalid("Could not open \(url.lastPathComponent)") }
+    }
+    /// Opens the question link from any thread; false when the app cannot be reached.
+    nonisolated static func openQuestionLink(id: String) -> Bool {
+        guard let url = URL(string: "\(DeepLink.scheme)://question?id=\(id)") else { return false }
+        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        if let app = AppBundle.applicationURL { process.arguments = ["-g", "-a", app.path, url.absoluteString] }
+        else { process.arguments = ["-g", url.absoluteString] }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
     }
     static func send(_ url: URL) throws {
         let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -124,6 +157,8 @@ import SplashFinishCore
         var install: Bool
         var agents: [AgentKind]
         var claudeQuestions: Bool?
+        /// MCP clients: only by name, and LM Studio on uninstall with all.
+        var apps: [LocalAppKind] = []
     }
     static func skillsRequest(_ args: [String]) throws -> SkillsRequest {
         guard let command = args.first, ["install-skills", "uninstall-skills"].contains(command) else {
@@ -133,17 +168,57 @@ import SplashFinishCore
         let options = try Options(args.dropFirst(), allowed: install ? ["--agent", "--questions"] : ["--agent"])
         let selection = options["agent"] ?? "all"
         let agents: [AgentKind]
-        if selection == "all" { agents = AgentKind.allCases }
+        var apps = [LocalAppKind]()
+        if selection == "all" { agents = AgentKind.allCases; apps = install ? [] : [.lmstudio] }
         else if selection == "antigravity" { agents = [.agy] }
         else if let agent = AgentKind(rawValue: selection) { agents = [agent] }
-        else { throw EventError.invalid("Agent must be all, claude, codex, copilot, agy, pi or omp") }
+        else if let app = LocalAppKind(rawValue: selection) { agents = []; apps = [app] }
+        else { throw EventError.invalid("Agent must be all, claude, codex, copilot, agy, pi, omp, lmstudio or claude-desktop") }
         var questions: Bool?
         if let value = options["questions"] {
             guard value == "on" || value == "off" else { throw EventError.invalid("--questions must be on or off") }
             guard agents.contains(.claude) else { throw EventError.invalid("--questions needs --agent claude") }
             questions = value == "on"
         }
-        return SkillsRequest(install: install, agents: agents, claudeQuestions: questions)
+        return SkillsRequest(install: install, agents: agents, claudeQuestions: questions, apps: apps)
+    }
+    /// `mcp [--timeout N]`: seconds to wait for the person, 30 to 86400.
+    static func mcpTimeout(_ args: [String]) throws -> TimeInterval {
+        let options = try Options(args.dropFirst(), allowed: ["--timeout"])
+        guard let value = options["timeout"] else { return MCP.defaultTimeout }
+        guard let seconds = Int(value), MCP.timeoutRange.contains(seconds) else {
+            throw EventError.invalid("--timeout must be a whole number of seconds from \(MCP.timeoutRange.lowerBound) to \(MCP.timeoutRange.upperBound)")
+        }
+        return TimeInterval(seconds)
+    }
+    /// The MCP configuration of this process. `SPLASH_FINISH_QUESTION_DIR` moves the question
+    /// sockets for tests; the app reads only the default folder, so then nothing is opened.
+    nonisolated static func mcpConfiguration(timeout: TimeInterval,
+                                             environment: [String: String] = ProcessInfo.processInfo.environment) -> MCP.Configuration {
+        if let folder = environment["SPLASH_FINISH_QUESTION_DIR"], !folder.isEmpty {
+            return MCP.Configuration(timeout: timeout, socketDirectory: URL(fileURLWithPath: folder, isDirectory: true),
+                                     environment: environment, version: AppBundle.version, launch: { _ in true })
+        }
+        return MCP.Configuration(timeout: timeout, environment: environment, version: AppBundle.version,
+                                 launch: { openQuestionLink(id: $0) })
+    }
+    /// Serves MCP on stdin/stdout until stdin closes. stdout carries only the protocol.
+    static func runMCP(timeout: TimeInterval) -> Int32 {
+        signal(SIGPIPE, SIG_IGN)
+        let server = MCPStdioServer(configuration: mcpConfiguration(timeout: timeout)) { line in
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        // The client ended the process: close every card, send nothing.
+        let watchers = [SIGTERM, SIGINT, SIGHUP].map { number -> DispatchSourceSignal in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { server.session.close(); exit(0) }
+            source.resume()
+            return source
+        }
+        FileHandle.standardError.write(Data("Splash Finish MCP server \(version): ask_choice, timeout \(Int(timeout)) s\n".utf8))
+        withExtendedLifetime(watchers) { server.run() }
+        return 0
     }
     static func doctorLines(_ statuses: [IntegrationStatus]) -> [String] {
         let formatter = ISO8601DateFormatter()
@@ -265,8 +340,15 @@ import SplashFinishCore
                 try send(DeepLink.eventURL(event))
             case "install-skills", "uninstall-skills":
                 let request = try skillsRequest(args)
-                try integrationInstaller().run(install: request.install, agents: request.agents,
-                                               claudeQuestions: request.claudeQuestions).forEach { print($0) }
+                let installer = try integrationInstaller()
+                if !request.agents.isEmpty {
+                    try installer.run(install: request.install, agents: request.agents,
+                                      claudeQuestions: request.claudeQuestions).forEach { print($0) }
+                }
+                try installer.runLocalApps(install: request.install, apps: request.apps, version: version,
+                                           open: openFile).forEach { print($0) }
+            case "mcp":
+                return runMCP(timeout: try mcpTimeout(args))
             default: throw EventError.invalid("Unknown command: \(command). Try splash-finish --help")
             }
             return 0

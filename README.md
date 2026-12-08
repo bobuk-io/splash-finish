@@ -138,6 +138,8 @@ Deep links are not authenticated: any local app can send them. They display boun
 splash-finish install-skills                 # all agents
 splash-finish install-skills --agent omp     # claude | codex | copilot | agy | pi | omp
 splash-finish install-skills --agent claude --questions on   # answer AskUserQuestion here (off by default)
+splash-finish install-skills --agent lmstudio          # ask_choice MCP server in ~/.lmstudio/mcp.json
+splash-finish install-skills --agent claude-desktop    # build splash-finish.mcpb and open it in Claude
 splash-finish uninstall-skills               # remove all Splash Finish integrations
 splash-finish uninstall-skills --agent codex
 ```
@@ -151,6 +153,7 @@ splash-finish uninstall-skills --agent codex
 | Antigravity (`agy`) | native plugin at `~/.gemini/config/plugins/splash-finish` (`plugin.json`, `hooks.json`, and skill) | `Stop` (with final reply preview, errors, and cancellation), `ask_question` prompts, and new-turn clearing via `PreInvocation` |
 | pi | user skill and `~/.pi/agent/extensions/splash-finish.ts` | settled, extension UI prompts, common question tools, errors and interruption |
 | Oh My Pi (OMP) | user skill and `~/.omp/agent/extensions/splash-finish.ts` | settled turns, `ask`, tool approval and plan review requests |
+| Local model and chat apps (MCP): LM Studio, Claude Desktop, Bionic, Unsloth Studio | the `splash-finish mcp` server: an entry in `~/.lmstudio/mcp.json`, a `splash-finish.mcpb` extension for Claude Desktop, or a command or local URL you paste; only with `--agent` or in **Integrations…** | the `ask_choice` tool: a question with choices is answered in Splash Finish and the choice goes back to the model. See [Local model and chat apps (MCP)](#local-model-and-chat-apps-mcp) |
 
 Pi notifications are fire-and-forget and never delay the agent. User-opened menus while Pi is idle (such as `/jewter`) do not trigger attention notifications or clear completed items; blocking dialogs during an active agent run still report requests for input. Subagent sessions (pi-subagents background children and in-process `run-N` sessions) are filtered: only requests for input are forwarded, so a fan-out of workers does not flood the inbox.
 
@@ -174,7 +177,7 @@ The installer preserves unrelated hooks/settings, rejects unmanaged files and sy
 
 ### Answering questions in Splash Finish
 
-Questions with choices from pi and Claude Code open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
+Questions with choices from pi, Claude Code and MCP clients (`ask_choice`) open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
 
 The leave button closes the card without answering and leaves the question to the client: **Answer in pi**, **Answer in terminal** (Claude Code), **Answer in Codex**, or **Skip** for MCP clients. If the app is unavailable or a form is unsupported, the client asks as it always does.
 
@@ -194,6 +197,20 @@ Run `splash-finish install-skills --agent pi` to install the integration. Rich q
 
 The adapter uses pi-agent-ask's documented versioned lifecycle and submit events, without patching its UI. It supports multiple questions, single/multiple choices, custom answers, question and option notes. Submit waits for pi's acknowledgement; if the terminal answers first, the card closes. **Answer in pi** closes the card without answering it. A newer or older pi-agent-ask version may change its event contract; version 2.0.2 is the tested baseline.
 
+### Local model and chat apps (MCP)
+
+`splash-finish mcp` is a local [MCP](https://modelcontextprotocol.io) server with one tool, `ask_choice`. A model that can call tools uses it to ask you a question with choices; the card opens in Splash Finish and your choice comes back as the tool result. It speaks JSON-RPC over stdin and stdout (protocol versions 2025-06-18 and 2024-11-05) and writes logs only to stderr.
+
+`ask_choice` takes `question` (up to 4000 characters), `options` (1 to 30, each with a `label` and an optional `description`), `multiple` and `allow_custom` (both default `false`), and optional `client` and `project` for the card header. The result has the chosen labels as text and as `structuredContent` `{"selected": [...], "custom": "..."}`. **Skip** or no answer within the timeout (900 seconds by default, `splash-finish mcp --timeout N` with N from 30 to 86400) returns an error result, never a default answer. When the app cancels a call or closes the connection, the card goes away. With `SPLASH_FINISH_DISABLED=1`, `ask_choice` returns an error at once.
+
+- **LM Studio:** `splash-finish install-skills --agent lmstudio`, or **Install** in **Integrations…**, adds `"splash-finish": {"command": "<app>/Contents/MacOS/SplashFinish", "args": ["mcp"]}` to `mcpServers` in `~/.lmstudio/mcp.json`. Other servers are kept, a backup is written before a change, and an entry named `splash-finish` that Splash Finish did not write is left alone. Turn the server on for the chat and use a model that can call tools.
+- **Claude Desktop:** `splash-finish install-skills --agent claude-desktop`, or **Open in Claude** in **Integrations…**, builds `~/Library/Application Support/Splash Finish/splash-finish.mcpb` (MCPB 0.3, a small script that runs `splash-finish mcp` from the installed app) and opens it. Confirm the install in Claude's dialog; remove it in Claude → **Settings → Extensions**.
+- **Bionic** and **Unsloth Studio** add MCP servers only in their own windows and have no config file to write. **Integrations…** shows what to paste, with a Copy button: the command (`<app>/Contents/MacOS/SplashFinish`) with the argument `mcp`, or the local URL. In Unsloth Studio, local commands are refused while Remote or LAN access is on; use the URL.
+
+For apps that take a URL, turn on **Serve ask_choice at a local URL** in **Integrations…**. While Splash Finish runs, it serves MCP over Streamable HTTP at `http://127.0.0.1:47821/mcp`, on 127.0.0.1 only. Every request needs `Authorization: Bearer <token>`; the token is created once and kept with mode 0600 in `~/Library/Application Support/Splash Finish/mcp-token`, and **Integrations…** shows it with a Copy button. A request without the right token gets 401 and shows no card, and a browser `Origin` other than a local one gets 403. Set the app's request timeout above the question timeout, for example 960 seconds. Details: [docs/questions.md](docs/questions.md#mcp-ask_choice).
+
+`install-skills` with all agents does not add LM Studio or Claude Desktop. `uninstall-skills` with all agents also removes the LM Studio entry.
+
 ## 🔒 Local by default
 
 - No accounts or analytics. Standalone copies check the public update feed on bobuk.io and download signed archives from GitHub; the **installer** contacts GitHub. Homebrew-managed copies use Homebrew when you request an update. These services receive normal network request metadata; inbox contents are not sent.
@@ -201,6 +218,7 @@ The adapter uses pi-agent-ask's documented versioned lifecycle and submit events
 - Hooks receive agent-supplied JSON locally, but the app does not store whole transcripts or tool inputs. Titles and details retain at most 4 KiB of UTF-8 text each for Markdown parsing; the compact panel shows only a preview. `status --raw` includes these retained excerpts. Markdown URLs are clickable only for `http`/`https`, without embedded credentials; images/HTML are never loaded.
 - Event payloads are bounded; malformed links and unsafe source URL schemes are rejected. Hook failures do not block the agent or approve permissions. The only hook that returns a decision is the opt-in Claude Code question hook, and only for `AskUserQuestion` you answered in the card.
 - Opening an external source link is a user-initiated action. App activation is best-effort, not proof of the correct terminal tab.
+- The local MCP endpoint is off until you turn it on in **Integrations…**. It listens on 127.0.0.1 only and needs its token on every request; keep the token private.
 - This is a menu bar agent, not a background daemon. It runs after you open it (or enable Start at Login); a deep link or the CLI can also launch it.
 
 ## 🧹 Uninstall
@@ -208,6 +226,8 @@ The adapter uses pi-agent-ask's documented versioned lifecycle and submit events
 ```sh
 splash-finish uninstall-skills
 ```
+
+`uninstall-skills` also removes the LM Studio entry. Remove the Claude Desktop extension in Claude → **Settings → Extensions**, and paste-in servers in Bionic or Unsloth Studio in their own settings.
 
 Quit Splash Finish from its menu. Remove `/Applications/Splash Finish.app` (or `~/Applications/Splash Finish.app` from older installers) and the `splash-finish` symlink from your local bin directory. If you also want to erase the inbox, remove `~/Library/Application Support/Splash Finish`. Existing hook backups are left beside the agent config files for you to inspect or remove.
 
