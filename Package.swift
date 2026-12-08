@@ -20,7 +20,8 @@ let package = Package(
         .testTarget(name: "SplashFinishCoreTests", dependencies: ["SplashFinishCore", kit("BobukCore")]),
         .testTarget(name: "SplashFinishTests", dependencies: ["SplashFinish", kit("BobukCore"), kit("BobukSystem"),
                                                               kit("BobukUI"), kit("BobukUpdates")]),
-        // End-to-end questions with real agents; runs only with SPLASH_FINISH_E2E=1 (Tests/E2E/expect_tests.sh).
+        // End-to-end questions with real agents: SPLASH_FINISH_E2E=1 against a mock model server,
+        // LiveQuestionsTests only with SPLASH_FINISH_LIVE=1 against real models (docs/testing.md).
         .testTarget(name: "SplashFinishE2ETests", dependencies: ["SplashFinish", "SplashFinishCore"])
     ]
 )

@@ -259,6 +259,15 @@ Scripts/run.sh                         # ad-hoc local build in build/, started l
 SPLASH_FINISH_GUI_TESTS=1 python3 -m unittest discover -s Tests -p test_app_smoke.py -v
 ```
 
+End-to-end and live question tests are opt-in; [docs/testing.md](docs/testing.md) says what
+each suite checks, the codex, claude and uv versions they need, the variables and the cost
+of a live run:
+
+```sh
+SPLASH_FINISH_E2E=1 swift test --filter SplashFinishE2ETests   # real agents against a mock model server
+SPLASH_FINISH_LIVE=1 swift test --filter LiveQuestionsTests    # real models with your own logins
+```
+
 `Package.swift` builds a SwiftUI/AppKit app and a separate testable core, with the pinned Sparkle binary dependency. `Scripts/package_app.sh` assembles the `.app`; no Xcode project is required. `install.py` is a standalone standard-library installer. Tests use temporary directories and do not alter your agent configs.
 
 The app icon is **Landing Signal** (three raised amber bars on slate). Editable artwork and native-size PNGs live in [`Assets/AppIcon`](Assets/AppIcon/README.md); the build packages them into `Icon.icns` using macOS tools only. The menu-bar symbol remains monochrome.

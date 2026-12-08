@@ -106,4 +106,6 @@ codex --version
 codex queue --help
 ```
 
-No Codex session was started; the tests use a fake `codex` script.
+The real Codex CLI is tested end to end: `CodexQuestionsE2ETests` runs it against a mock
+model server, and `LiveQuestionsTests` against a real model with your own login (see
+[testing.md](testing.md)). Codex Desktop stays a hand check by the issue author.

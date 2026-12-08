@@ -29,7 +29,7 @@ import SplashFinishCore
         api = MockMessagesAPI(server: server)
         try server.start()
         try app.installIntegrations([.claude], claudeQuestions: true)
-        try writeClaudeJSON()
+        try Self.writeClaudeJSON(root: root, approvedKey: Self.apiKey)
         root.set("ANTHROPIC_BASE_URL", server.baseURL.absoluteString)
         root.set("ANTHROPIC_API_KEY", Self.apiKey)
         root.set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -63,22 +63,23 @@ import SplashFinishCore
 
     // MARK: Configuration
 
-    /// Onboarding done, the work folder trusted (as `/tmp/…` and `/private/tmp/…`) and the fake key approved.
-    private func writeClaudeJSON() throws {
+    /// Onboarding done, the work folder trusted (as `/tmp/…` and `/private/tmp/…`) and, for the
+    /// mock, the fake key approved.
+    static func writeClaudeJSON(root: E2ERoot, approvedKey: String?) throws {
         let trusted: [String: Any] = ["hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true,
                                       "projectOnboardingSeenCount": 1, "allowedTools": [String]()]
         var folders = Set([root.work.path, root.work.resolvingSymlinksInPath().path])
         if root.work.path.hasPrefix("/private/") { folders.insert(String(root.work.path.dropFirst("/private".count))) }
-        let config: [String: Any] = [
+        var config: [String: Any] = [
             "hasCompletedOnboarding": true,
             "lastOnboardingVersion": "9.9.9",
             "lastReleaseNotesSeen": "9.9.9",
             "theme": "dark",
             "numStartups": 1,
             "autoUpdates": false,
-            "customApiKeyResponses": ["approved": [String(Self.apiKey.suffix(20))], "rejected": [String]()],
             "projects": Dictionary(uniqueKeysWithValues: folders.map { ($0, trusted) }),
         ]
+        if let approvedKey { config["customApiKeyResponses"] = ["approved": [String(approvedKey.suffix(20))], "rejected": [String]()] }
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: root.claudeConfig.appendingPathComponent(".claude.json"))
     }
@@ -86,7 +87,8 @@ import SplashFinishCore
     // MARK: Transcript
 
     /// Every line of every session transcript under `CLAUDE_CONFIG_DIR/projects`.
-    func transcript() -> [[String: Any]] {
+    func transcript() -> [[String: Any]] { Self.transcript(root: root) }
+    nonisolated static func transcript(root: E2ERoot) -> [[String: Any]] {
         let projects = root.claudeConfig.appendingPathComponent("projects", isDirectory: true)
         guard let walker = FileManager.default.enumerator(at: projects, includingPropertiesForKeys: nil) else { return [] }
         var lines = [[String: Any]]()
