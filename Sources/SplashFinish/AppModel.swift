@@ -42,10 +42,13 @@ import SplashFinishCore
         scheduleWake()
     }
     /// An open question card replaces its client's own attention entry for the same session.
+    /// Codex asks asynchronously and keeps working, so behind its cards only the `phase=question`
+    /// entry hides; a permission request or failure of that session stays in the inbox.
     var items: [AgentEvent] {
         inbox.items.filter { event in
             guard event.status == .attention, QuestionTask.id(fromTask: event.task) == nil else { return true }
             let agent = Inbox.agentKey(event.agent)
+            if agent == "codex", event.phase != "question" { return true }
             return !questions.values.contains { $0.session == event.task && Inbox.agentKey($0.kind.displayName) == agent }
         }
     }

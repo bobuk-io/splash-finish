@@ -188,6 +188,23 @@ final class QuestionModelTests: XCTestCase {
             XCTAssertTrue(model.attention.isEmpty, "no orphaned session row (codexPath: \(codexPath ?? "nil"))")
         }
     }
+    @MainActor func testCodexPermissionRequestStaysVisibleBehindOpenCards() throws {
+        let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+        model.presentCodex(try codexForm(codexPath: "/opt/codex"))
+        let cardCount = model.attention.count
+        // A phase "question" entry of the session still hides behind its cards.
+        model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
+        XCTAssertEqual(model.attention.count, cardCount)
+        XCTAssertFalse(model.attention.contains { $0.task == "thread-1" })
+        // Codex keeps working and asks for a permission in the same session.
+        model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Allow rm?"))
+        XCTAssertTrue(model.attention.contains { $0.task == "thread-1" && $0.title == "Allow rm?" })
+        XCTAssertEqual(model.attention.count, cardCount + 1, "the permission request counts")
+        // Answering the cards keeps the pending permission entry.
+        Array(cards(model).keys).forEach { model.leaveQuestion(id: $0) }
+        XCTAssertTrue(cards(model).isEmpty)
+        XCTAssertEqual(model.attention.map(\.title), ["Allow rm?"])
+    }
     @MainActor func testLastReplyAlsoClosesTheSessionEntry() throws {
         let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
         model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
