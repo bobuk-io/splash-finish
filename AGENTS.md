@@ -12,7 +12,7 @@
 - Releases use the shared release kit (`Scripts/release/README.md`); app facts live in
   `release.env`.
 - A release is a work Ticket «Release Splash Finish <version>»: it runs `Scripts/release/prepare.sh`
-  (raises `version.env` and the Swift version file) and writes `docs/releases/v<version>.md`. It
+  (raises `version.env` only; the version reaches the app through `Info.plist`) and writes `docs/releases/v<version>.md`. It
   lands through the Merge train; then the app's Deploy publishes the release. Afterwards
   `cm deploy landing` publishes the site with the feed. Never run `Scripts/release_next.sh`,
   `Scripts/release.sh`, `Scripts/publish.sh` or `Scripts/install.sh` in a Ticket;
