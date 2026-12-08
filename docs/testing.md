@@ -27,12 +27,15 @@ leaves the machine and no login is read.
   hook; answer in Splash Finish, and Answer in terminal.
 - `CodexQuestionsE2ETests`: the Codex CLI asks two `request_user_input_async` questions; one
   is answered with Submit through `codex queue`, the other card stays.
+- `AgyConfigE2ETests`: the configuration the live agy test gives agy, read back by the real
+  `agy --settings <file> mcp list` (no model, no login): `splash-finish` is listed with the
+  root's SplashFinish, and the session settings carry only `settings.json` keys.
 
 After each test nothing may still run with the root in its command line (`pgrep -f <root>`).
 A passing test removes its root; a failing one keeps it and prints its path for the logs.
 
 Without `SPLASH_FINISH_E2E=1` every test of the target is skipped. A missing program (`codex`,
-`claude`, `uv`) skips its tests with `missing program: <name>`; with
+`claude`, `uv`, `agy`) skips its tests with `missing program: <name>`; with
 `SPLASH_FINISH_E2E_REQUIRE=1` it fails them instead. `swift test` exits 0 when tests are
 skipped or none match, so scripts check the counts with `Tests/E2E/expect_tests.sh`:
 
@@ -56,7 +59,7 @@ It is never a train or release check: it costs money and needs your logins. With
 |---|---|---|
 | Codex | two questions, one answered with Submit (`codex queue`); the reply envelope reaches the thread and only that card closes | the cheapest model of your account that has `request_user_input_async` (from your `models_cache.json`; GPT-6.2-Sol at the time of writing), reasoning low |
 | Claude Code | `AskUserQuestion` answered in Splash Finish, and Answer in terminal answered in Claude Code; the `tool_result` holds the chosen option | `haiku` |
-| agy | `agy -p` with per-session `--settings` that attach `SplashFinish mcp` over stdio; agy prints the option chosen on the card | the first Flash model `agy models` lists |
+| agy | `agy -p` with `SplashFinish mcp` over stdio in the temporary `~/.gemini/config/mcp_config.json`; agy prints the option chosen on the card | the first Flash model `agy models` lists |
 
 `SPLASH_FINISH_LIVE_<CLIENT>_MODEL` picks another model: `SPLASH_FINISH_LIVE_CODEX_MODEL`,
 `SPLASH_FINISH_LIVE_CLAUDE_MODEL` or `SPLASH_FINISH_LIVE_AGY_MODEL`.
@@ -81,8 +84,11 @@ Everything is read, never written back.
   then the test is skipped. The token reaches Claude Code only as `CLAUDE_CODE_OAUTH_TOKEN`.
 - **agy:** on macOS agy keeps its login in the Keychain (service `gemini`, account
   `antigravity`), and agy would reach that item from any `HOME`. Then the agy test is
-  skipped. Otherwise `GEMINI_API_KEY` is passed through, or a login file from `~/.gemini` is
-  copied alone into the temporary `HOME`.
+  skipped. Otherwise `GEMINI_API_KEY` is passed through (with `"modelProvider": "gemini"` in
+  the session's `--settings`, without which agy ignores the key), or a login file from
+  `~/.gemini` is copied alone into the temporary `HOME`. agy reads MCP servers only from
+  `mcp_config.json` (`--settings` rejects `mcpServers`), so the test writes the server there,
+  in the temporary `HOME`; `--settings` holds only the MCP permission and the trusted folder.
 
 ### What the tests never touch
 
@@ -111,7 +117,7 @@ Checked with:
 - `codex-cli` 0.172.0 (`codex queue`, `codex app-server`, `hooks/list`);
 - Claude Code 2.1.339;
 - `uv` 0.13.9 (runs `Tests/E2E/mcp_client.py` with the official `mcp` package);
-- `agy` 1.5.25, for the live agy test only.
+- `agy` 1.5.26, for `AgyConfigE2ETests` and the live agy test.
 
 Older versions may lack what a test drives: `codex queue` and the async question tool are
 recent in Codex, and Claude Code's question screen is read from its terminal.

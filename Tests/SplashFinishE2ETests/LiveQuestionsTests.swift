@@ -10,8 +10,8 @@ import SplashFinishCore
 ///   only that card closes, and the reply envelope with the answer reaches the thread.
 /// - Claude: `AskUserQuestion` answered in Splash Finish, and left with Answer in terminal and
 ///   answered in Claude Code's own question; the `tool_result` carries the chosen option.
-/// - agy: `agy -p` calls `ask_choice` of `SplashFinish mcp` (stdio, from per-session
-///   `--settings`); agy prints the option chosen on the card.
+/// - agy: `agy -p` calls `ask_choice` of `SplashFinish mcp` (stdio, from the root's
+///   `mcp_config.json`, see `AgyConfig`); agy prints the option chosen on the card.
 ///
 /// Runs only with `SPLASH_FINISH_LIVE=1` (see `LiveGate`, docs/testing.md); never a train or
 /// release check. One session at a time, short prompts that ask for the tool directly, the
@@ -228,27 +228,18 @@ final class LiveQuestionsTests: XCTestCase {
         let agy = try E2EGate.program("agy")
         let personal = PersonalFiles.agy
         let (root, app) = try E2ESession.start(self)
-        for (name, value) in try LiveCredentials.agyLogin(into: root.home) { root.set(name, value) }
-        let model = try LiveGate.modelOverride("agy") ?? agyFlash(agy, root: root)
-
-        // Per-session settings: SplashFinish mcp over stdio, its tools allowed. Never saved by agy.
-        let settings: [String: Any] = [
-            "mcpServers": ["splash-finish": [
-                "command": root.splashFinish.path, "args": ["mcp", "--timeout", "240"],
-                "env": ["SPLASH_FINISH_QUESTION_DIR": root.questions.path, "SPLASH_FINISH_HOME": root.splashHome.path],
-            ] as [String: Any]],
-            "permissions": ["allow": ["mcp(*)"]],
-            "trustedWorkspaces": [root.work.path],
-        ]
-        let settingsFile = root.url.appendingPathComponent("agy-settings.json")
-        try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]).write(to: settingsFile)
+        let login = try LiveCredentials.agyLogin(into: root.home)
+        for (name, value) in login { root.set(name, value) }
+        // SplashFinish mcp goes to the root's mcp_config.json; --settings carries only settings.json keys.
+        let settingsFile = try AgyConfig.write(root: root, usesAPIKey: login["GEMINI_API_KEY"] != nil)
+        let model = try LiveGate.modelOverride("agy") ?? agyFlash(agy, root: root, settings: settingsFile)
 
         let marker = "SFLIVE-\(Self.shortID())"
         let prompt = """
             Call the ask_choice tool of the splash-finish MCP server right now with question "\(marker): which animal?" \
             and options ["Walrus", "Pelican"]. Do nothing else. Then reply with only the option it returned.
             """
-        let process = try root.spawn("agy", agy, ["-p", prompt, "--model", model, "--settings", settingsFile.path,
+        let process = try root.spawn("agy", agy, ["--settings", settingsFile.path, "-p", prompt, "--model", model,
                                                   "--print-timeout", "300s"])
         let card: (id: String, form: QuestionForm)
         do {
@@ -280,8 +271,8 @@ final class LiveQuestionsTests: XCTestCase {
     }
 
     /// The first Flash model `agy models` lists for the account.
-    @MainActor private func agyFlash(_ agy: URL, root: E2ERoot) throws -> String {
-        let list = LiveCredentials.runLimited(agy.path, ["models"], seconds: 60, environment: root.environment, directory: root.work)
+    @MainActor private func agyFlash(_ agy: URL, root: E2ERoot, settings: URL) throws -> String {
+        let list = LiveCredentials.runLimited(agy.path, ["--settings", settings.path, "models"], seconds: 60, environment: root.environment, directory: root.work)
         let ids = list.output.split(separator: "\n").compactMap { $0.split(whereSeparator: { $0 == "\t" || $0 == " " }).first.map(String.init) }
         guard let flash = ids.first(where: { $0.lowercased().contains("flash") }) else {
             throw E2EError("agy models lists no Flash model (\(ids.prefix(12).joined(separator: ", "))); set SPLASH_FINISH_LIVE_AGY_MODEL")
