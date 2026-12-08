@@ -34,6 +34,11 @@ The button on the left closes the card without an answer:
 | Codex | **Answer in Codex** | the question stays in Codex |
 | MCP client | **Skip** | the tool call gets no answer |
 
+Leaving or dismissing the card always closes its socket first, so the client is released
+even when the way back to the terminal fails: Rex Remote Control is off, several Rex
+clients are connected, or the Rex CLI fails or times out. Splash Finish then shows the
+navigation error instead of keeping the card.
+
 ## Transport
 
 1. The command-line side (`splash-finish hook claude AskUserQuestion`, or the pi

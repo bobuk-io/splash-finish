@@ -18,9 +18,9 @@ import SplashFinishCore
     var onResult: ((Bool, String?) -> Void)?
     var onEnd: (() -> Void)?
 
-    init?(id: String) {
+    init?(id: String, directory url: URL = QuestionTransport.defaultDirectory) {
         guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-        let directory = QuestionTransport.defaultDirectory.path
+        let directory = url.path
         let socket = "\(directory)/\(id).sock"
         var dirInfo = stat(), socketInfo = stat()
         guard lstat(directory, &dirInfo) == 0, dirInfo.st_mode & S_IFMT == S_IFDIR,

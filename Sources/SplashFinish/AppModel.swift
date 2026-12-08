@@ -11,6 +11,9 @@ import SplashFinishCore
     private(set) var questionErrors: [String: String] = [:]
     private(set) var submittingQuestions = Set<String>()
     @ObservationIgnored private var questionConnections: [String: QuestionConnection] = [:]
+    /// Folder of the question sockets and the way back to a source; tests replace both.
+    @ObservationIgnored var questionDirectory = QuestionTransport.defaultDirectory
+    @ObservationIgnored var navigate: (AgentEvent, AppModel, @escaping (Bool) -> Void) -> Void = SourceNavigator.open
     var message: String?
     var maxListHeight: CGFloat = 420
     @ObservationIgnored var onChange: ((Bool) -> Void)?
@@ -78,7 +81,7 @@ import SplashFinishCore
         return !active
     }
     func openQuestion(id: String) {
-        guard questionConnections[id] == nil, let connection = QuestionConnection(id: id) else { return }
+        guard questionConnections[id] == nil, let connection = QuestionConnection(id: id, directory: questionDirectory) else { return }
         questionConnections[id] = connection
         connection.onQuestion = { [weak self] question in self?.present(question, id: id) }
         connection.onResult = { [weak self] ok, error in
@@ -127,20 +130,18 @@ import SplashFinishCore
     func leaveQuestion(id: String) {
         let event = inbox.items.first { questionID(for: $0) == id }
         let client = questions[id]?.kind
-        if let event, event.source?.rex != nil {
-            message = nil
-            SourceNavigator.open(event, model: self) { [weak self] reachedExactSource in
-                if reachedExactSource { self?.questionConnections[id]?.end() }
-            }
-            return
-        }
+        // Release the client first and unconditionally: it falls back to its own question
+        // whether or not the way back to the terminal works (Rex Remote Control off, several
+        // Rex clients, a failing or slow CLI).
+        message = nil
         questionConnections[id]?.end()
-        guard let event, let source = event.source else { return }
-        if source.orca != nil || client?.returnsToSource == true { openSource(event) }
+        guard let event, let source = event.source,
+              source.rex != nil || source.orca != nil || client?.returnsToSource == true else { return }
+        navigate(event, self) { _ in }
     }
     func openSource(_ event: AgentEvent) {
         message = nil
-        SourceNavigator.open(event, model: self) { [weak self] reachedExactSource in
+        navigate(event, self) { [weak self] reachedExactSource in
             guard let self, self.inbox.completeSourceNavigation(event, reachedExactSource: reachedExactSource) else { return }
             self.selection.reconcile(keys: self.orderedKeys)
             self.persist(); self.scheduleWake(); self.onChange?(false)

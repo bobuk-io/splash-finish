@@ -105,7 +105,7 @@ Orca is contacted only when you click a notification, not on every agent event. 
 
 New in **0.3.12 (build 18)**: return to the original local Rex pane.
 
-Rex terminals inherit `REX_SESSION` and `REX_BLOCK`. Splash Finish captures both full IDs when the event is sent through manual `notify`, pi, Claude Code or Codex hooks. Question cards from pi and Claude Code also carry these IDs, and **Answer in pi** or **Answer in terminal** returns to that pane. A click resolves the saved block inside the saved session, then uses these commands (all with `--autostart=false --timeout 3s`):
+Rex terminals inherit `REX_SESSION` and `REX_BLOCK`. Splash Finish captures both full IDs when the event is sent through manual `notify`, pi, Claude Code or Codex hooks. Question cards from pi and Claude Code also carry these IDs, and **Answer in pi** or **Answer in terminal** returns to that pane. The card closes and the agent is released even when this return fails. A click resolves the saved block inside the saved session, then uses these commands (all with `--autostart=false --timeout 3s`):
 
 ```sh
 rex block inspect -s SESSION BLOCK --json
