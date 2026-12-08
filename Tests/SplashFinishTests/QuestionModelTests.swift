@@ -174,6 +174,20 @@ final class QuestionModelTests: XCTestCase {
         XCTAssertEqual(codex.calls.count, 1)
     }
 
+    @MainActor func testLeavingEveryCodexCardAlsoClosesTheSessionEntry() throws {
+        for codexPath in ["/opt/codex", nil] as [String?] {
+            let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+            model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
+            model.presentCodex(try codexForm(codexPath: codexPath))
+            let ids = Array(cards(model).keys)
+            model.leaveQuestion(id: ids[0])
+            XCTAssertEqual(model.attention.count, 2, "the session entry stays hidden while a card is open")
+            XCTAssertTrue(model.attention.allSatisfy { model.questionID(for: $0) != nil })
+            ids.dropFirst().forEach { model.leaveQuestion(id: $0) }
+            XCTAssertTrue(cards(model).isEmpty)
+            XCTAssertTrue(model.attention.isEmpty, "no orphaned session row (codexPath: \(codexPath ?? "nil"))")
+        }
+    }
     @MainActor func testLastReplyAlsoClosesTheSessionEntry() throws {
         let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
         model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))

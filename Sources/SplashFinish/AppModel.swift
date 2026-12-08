@@ -160,15 +160,18 @@ import SplashFinishCore
                 self.onChange?(false)
             } else {
                 self.closeQuestion(id: id)
-                // The last answered card also takes the session's question entry with it.
-                let key = AgentEvent(task: codex.session, agent: form.kind.displayName, status: .attention, title: "").key
-                if !self.questions.values.contains(where: { $0.codex?.session == codex.session }),
-                   self.inbox.items.contains(where: { $0.key == key && $0.phase == "question" }) {
-                    self.inbox.dismiss(key: key); self.selection.reconcile(keys: self.orderedKeys)
-                    self.persist(); self.onChange?(false)
-                }
+                self.dismissCodexSessionEntry(form)
             }
         }
+    }
+    /// Once no card of a Codex session is left, its `phase=question` entry goes too, so the
+    /// hidden entry does not come back as a duplicate row.
+    private func dismissCodexSessionEntry(_ form: QuestionForm) {
+        guard let codex = form.codex, !questions.values.contains(where: { $0.codex?.session == codex.session }) else { return }
+        let key = AgentEvent(task: codex.session, agent: form.kind.displayName, status: .attention, title: "").key
+        guard inbox.items.contains(where: { $0.key == key && $0.phase == "question" }) else { return }
+        inbox.dismiss(key: key); selection.reconcile(keys: orderedKeys)
+        persist(); onChange?(false)
     }
     /// Closes a card that has no connection (Codex questions).
     private func closeQuestion(id: String) {
@@ -206,7 +209,9 @@ import SplashFinishCore
         // whether or not the way back to the terminal works (Rex Remote Control off, several
         // Rex clients, a failing or slow CLI).
         message = nil
-        if questions[id]?.codex != nil { closeQuestion(id: id) } else { questionConnections[id]?.end() }
+        if let form = questions[id], form.codex != nil {
+            closeQuestion(id: id); dismissCodexSessionEntry(form)
+        } else { questionConnections[id]?.end() }
         guard let event, let source = event.source,
               source.rex != nil || source.orca != nil || client?.returnsToSource == true else { return }
         navigate(event, self) { _ in }
