@@ -55,6 +55,7 @@ import SplashFinishCore
         makeMenu()
         HomebrewLaunch.showResultIfRequested(app: .splashFinish, theme: .splash)
         update(reveal: model.revealsAtLaunch)
+        model.startMCPHTTPIfEnabled()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.offerIntegrationUpdates() }
         let urls = pendingURLs; pendingURLs.removeAll()
         urls.forEach(handle)
@@ -352,8 +353,13 @@ import SplashFinishCore
         AppActivation.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            let messages = try CLI.integrationInstaller().run(install: install, agents: AgentKind.allCases,
+            var messages = try CLI.integrationInstaller().run(install: install, agents: AgentKind.allCases,
                                                                richQuestions: install && richQuestions.state == .on)
+            // Like `uninstall-skills` with all: removing also takes the LM Studio entry out.
+            if !install {
+                messages += try CLI.integrationInstaller().runLocalApps(install: false, apps: [.lmstudio], version: CLI.version,
+                                                                        open: { _ in })
+            }
             let result = NSAlert(); result.messageText = "Splash Finish"; result.informativeText = messages.joined(separator: "\n"); result.runModal()
         } catch { model.report(error); model.show() }
     }

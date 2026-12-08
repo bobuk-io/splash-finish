@@ -1,8 +1,8 @@
 # Answering questions in Splash Finish
 
 Splash Finish can show a question with choices from an agent as a card in its inbox and
-send your answer back. pi (through pi-agent-ask) and Claude Code (`AskUserQuestion`) use
-it today; Codex and MCP clients use the same form.
+send your answer back. pi (through pi-agent-ask), Claude Code (`AskUserQuestion`) and MCP
+clients (the `ask_choice` tool of `splash-finish mcp`) use it today; Codex uses the same form.
 
 ## The shared form
 
@@ -41,8 +41,8 @@ navigation error instead of keeping the card.
 
 ## Transport
 
-1. The command-line side (`splash-finish hook claude AskUserQuestion`, or the pi
-   extension) creates the folder `/tmp/sf-<uid>` with mode `0700` if it is missing and
+1. The command-line side (`splash-finish hook claude AskUserQuestion`, `splash-finish mcp`,
+   the local MCP endpoint in the app, or the pi extension) creates the folder `/tmp/sf-<uid>` with mode `0700` if it is missing and
    refuses it when it is not a folder owned by you with no group or other access.
 2. It listens on a new socket `/tmp/sf-<uid>/<id>.sock`, where `<id>` is 32 random hex
    characters, and opens `splash-finish://question?id=<id>`.
@@ -74,6 +74,8 @@ security boundary.
 - When Claude Code ends the call (you answer in the terminal, interrupt, or it stops the
   hook), the hook exits, the socket closes and the card goes away.
 - pi waits 5 seconds for pi-agent-ask to confirm a submitted answer.
+- An `ask_choice` call waits 900 seconds by default (`splash-finish mcp --timeout N`, N from
+  30 to 86400), then the card goes away and the call returns an error result, "no answer".
 
 ## Claude Code
 
@@ -109,6 +111,96 @@ own answer is added as text. In every other case the hook prints `{}`, which is 
 decision: **Answer in terminal**, the app cannot be reached, `SPLASH_FINISH_DISABLED=1`,
 unexpected input, input for another tool, or the 3590-second timeout. It never allows or
 denies any other tool.
+
+## MCP: ask_choice
+
+`splash-finish mcp` is a Model Context Protocol server on stdin and stdout: one JSON-RPC
+message per line, protocol versions 2025-06-18 and 2024-11-05 (2025-03-26 is accepted too).
+stdout carries only protocol messages; logs go to stderr. It answers `initialize`, `ping`,
+`tools/list` and `tools/call`, and reads `notifications/initialized` and
+`notifications/cancelled`. Input keeps being read while calls wait for you, and calls run
+in parallel: each call gets its own socket and its own card.
+
+### Arguments
+
+| Argument | Type | |
+|---|---|---|
+| `question` | string, up to 4000 characters | required |
+| `options` | 1 to 30 objects `{"label": "…", "description": "…"}`; labels are unique, `description` is optional | required |
+| `multiple` | boolean, default `false` | several options may be chosen |
+| `allow_custom` | boolean, default `false` | you may type your own answer |
+| `client` | string | the name in the card header; the MCP client's name by default |
+| `project` | string | the project in the card header |
+
+The card header reads `<CLIENT> / <PROJECT>`, options show their descriptions, there are no
+note fields, and the leave button is **Skip**.
+
+### Result
+
+The answer comes back in the same call, exactly once:
+
+```json
+{"content": [{"type": "text", "text": "{\"custom\":\"with WAL\",\"selected\":[\"SQLite\"]}"}],
+ "structuredContent": {"selected": ["SQLite"], "custom": "with WAL"},
+ "isError": false}
+```
+
+`selected` lists the chosen labels in the order of `options`; `custom` is there only when
+you typed your own answer. With protocol 2025-06-18 the tool also has an `outputSchema`.
+
+There is never a default answer:
+
+| What happens | The call |
+|---|---|
+| You press **Skip** | `isError: true`, text starting with `skipped` |
+| No answer before the timeout | `isError: true`, text starting with `no answer` |
+| The app cannot show the question | `isError: true`, text starting with `no answer` |
+| `SPLASH_FINISH_DISABLED=1` | `isError: true` at once, no card |
+| Invalid arguments | `isError: true` with the reason, no card |
+| The client sends `notifications/cancelled`, or closes stdin | no response; the card goes away |
+
+When the call has a `progressToken` in `_meta`, the server sends `notifications/progress`
+every 15 seconds while you have not answered, and none after the result.
+
+### Local HTTP endpoint
+
+For apps that take a URL instead of a command, turn on **Serve ask_choice at a local URL**
+in **Integrations…**. While Splash Finish runs, it serves the same `ask_choice` over
+Streamable HTTP at one endpoint, `http://127.0.0.1:47821/mcp`:
+
+- It listens on 127.0.0.1 only.
+- Every request needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`
+  and shows no card. The token is 64 random hex characters, created once and kept with
+  mode 0600 in `~/Library/Application Support/Splash Finish/mcp-token` (or
+  `$SPLASH_FINISH_HOME/mcp-token`). **Integrations…** shows it with a Copy button; it is
+  never logged. Delete the file and turn the endpoint off and on to get a new token.
+- A request with an `Origin` header that is not `localhost`, `127.0.0.1` or `[::1]` gets
+  `403`.
+- `initialize` returns an `Mcp-Session-Id`; send it on later requests. `DELETE` with the
+  session id ends the session and closes its cards.
+- A request answers with JSON. A `tools/call` that accepts `text/event-stream` gets an SSE
+  stream with progress notifications and then the result.
+- When the request or its session is dropped, the card goes away and no answer is sent.
+
+Set the app's request timeout above the question timeout: 960 seconds or more for the
+default 900 seconds.
+
+### Clients
+
+- **LM Studio**: `splash-finish install-skills --agent lmstudio` adds
+  `"splash-finish": {"command": "/Applications/Splash Finish.app/Contents/MacOS/SplashFinish", "args": ["mcp"]}`
+  to `mcpServers` in `~/.lmstudio/mcp.json`, with the hook rules: a backup before a change,
+  other servers kept, an entry named `splash-finish` that Splash Finish did not write left
+  alone, and no rewrite when nothing changes. `uninstall-skills` removes it.
+- **Claude Desktop**: `splash-finish install-skills --agent claude-desktop` builds
+  `splash-finish.mcpb` in Application Support and opens it. It is an MCPB 0.3 bundle with
+  server type `binary`. MCPB expects the entry point inside the bundle, so the bundle holds
+  `server/splash-finish-mcp`, a small script that runs `splash-finish mcp` from the
+  installed app. Confirm the install in Claude's dialog; remove it in Claude →
+  **Settings → Extensions**.
+- **Bionic** and **Unsloth Studio** add MCP servers only in their own windows. Paste the
+  command and the argument `mcp`, or the URL with the `Authorization` header, from
+  **Integrations…**. Unsloth Studio refuses local commands while Remote or LAN access is on.
 
 ## pi
 
