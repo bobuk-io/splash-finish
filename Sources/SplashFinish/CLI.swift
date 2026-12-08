@@ -101,9 +101,18 @@ import SplashFinishCore
         try process.run(); process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw EventError.invalid("Could not open \(url.lastPathComponent)") }
     }
-    /// Opens the question link from any thread; false when the app cannot be reached.
-    nonisolated static func openQuestionLink(id: String) -> Bool {
-        guard let url = URL(string: "\(DeepLink.scheme)://question?id=\(id)") else { return false }
+    /// `SPLASH_FINISH_QUESTION_DIR` (tests): the question sockets live in that folder, and every
+    /// `splash-finish://` link goes into `<dir>/links` as one line instead of `/usr/bin/open`.
+    nonisolated static func testQuestionDirectory(_ environment: [String: String]) -> URL? {
+        environment["SPLASH_FINISH_QUESTION_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+    /// The question socket folder of this environment.
+    nonisolated static func questionDirectory(_ environment: [String: String]) -> URL {
+        testQuestionDirectory(environment) ?? QuestionTransport.defaultDirectory
+    }
+    /// Opens a `splash-finish://` link in the app in the background; false when that fails.
+    /// The only way a link reaches `/usr/bin/open`. Tests replace it.
+    nonisolated(unsafe) static var openLink: @Sendable (URL) -> Bool = { url in
         let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         if let app = AppBundle.applicationURL { process.arguments = ["-g", "-a", app.path, url.absoluteString] }
         else { process.arguments = ["-g", url.absoluteString] }
@@ -113,18 +122,34 @@ import SplashFinishCore
         process.waitUntilExit()
         return process.terminationStatus == 0
     }
-    static func send(_ url: URL) throws {
-        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        if let app = AppBundle.applicationURL { process.arguments = ["-g", "-a", app.path, url.absoluteString] }
-        else { process.arguments = ["-g", url.absoluteString] }
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run(); process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw EventError.invalid("Could not contact Splash Finish. Install and open Splash Finish.app first.") }
+    /// Hands a link to the app: `<dir>/links` under `SPLASH_FINISH_QUESTION_DIR`, `openLink` otherwise.
+    nonisolated static func deliverLink(_ url: URL, environment: [String: String]) -> Bool {
+        guard let folder = testQuestionDirectory(environment) else { return openLink(url) }
+        return appendLink(url, to: folder)
+    }
+    /// Appends `url` and a newline to `<folder>/links` in one write; the folder is private (0700).
+    nonisolated static func appendLink(_ url: URL, to folder: URL) -> Bool {
+        if mkdir(folder.path, 0o700) != 0 && errno != EEXIST { return false }
+        let fd = Darwin.open(folder.appendingPathComponent("links").path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let line = Array((url.absoluteString + "\n").utf8)
+        return line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == line.count
+    }
+    /// Opens the question link from any thread; false when the app cannot be reached.
+    nonisolated static func openQuestionLink(id: String,
+                                             environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard let url = URL(string: "\(DeepLink.scheme)://question?id=\(id)") else { return false }
+        return deliverLink(url, environment: environment)
+    }
+    static func send(_ url: URL, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        guard deliverLink(url, environment: environment) else {
+            throw EventError.invalid("Could not contact Splash Finish. Install and open Splash Finish.app first.")
+        }
     }
     /// Cheap read of the persisted inbox; used to skip no-op hook work.
-    private static func hasInboxEntry(_ key: String) -> Bool {
-        guard let inbox = try? StateFile(url: AppPaths.splashFinish().state).load() else { return false }
+    private static func hasInboxEntry(_ key: String, environment: [String: String]) -> Bool {
+        guard let inbox = try? StateFile(url: AppPaths.splashFinish(environment: environment).state).load() else { return false }
         return inbox.items.contains { $0.key == key }
     }
     enum HookRoute: Equatable { case claudeQuestion, events }
@@ -141,17 +166,21 @@ import SplashFinishCore
             input.append(chunk)
             if input.count > 1_048_576 { print(ClaudeQuestionHook.passThrough); return 0 }
         }
+        print(claudeQuestionHookOutput(input: input, environment: environment, watchCaller: true))
+        return 0
+    }
+    /// The answer of the question hook for `input`. `SPLASH_FINISH_QUESTION_DIR` moves the socket.
+    /// `watchCaller` ends the wait when Claude Code ends the call (it handles this process's signals).
+    static func claudeQuestionHookOutput(input: Data, environment: [String: String],
+                                         watchCaller: Bool = false) -> String {
         // Only the random id travels in the link; the form goes over the private socket.
-        let transport = QuestionTransport { id in
-            guard let url = URL(string: "\(DeepLink.scheme)://question?id=\(id)") else { return false }
-            return (try? send(url)) != nil
+        let transport = QuestionTransport(directory: questionDirectory(environment)) { id in
+            openQuestionLink(id: id, environment: environment)
         }
-        let watchers = transport.stopWhenCallerEnds()
+        let watchers = watchCaller ? transport.stopWhenCallerEnds() : []
         let hook = ClaudeQuestionHook(environment: environment, transport: transport,
                                       source: SourceNavigator.capture(environment: environment))
-        let output = withExtendedLifetime(watchers) { hook.run(input: input) }
-        print(output)
-        return 0
+        return withExtendedLifetime(watchers) { hook.run(input: input) }
     }
     struct SkillsRequest: Equatable {
         var install: Bool
@@ -192,15 +221,11 @@ import SplashFinishCore
         return TimeInterval(seconds)
     }
     /// The MCP configuration of this process. `SPLASH_FINISH_QUESTION_DIR` moves the question
-    /// sockets for tests; the app reads only the default folder, so then nothing is opened.
+    /// sockets for tests and sends the question links to `<dir>/links` instead of the app.
     nonisolated static func mcpConfiguration(timeout: TimeInterval,
                                              environment: [String: String] = ProcessInfo.processInfo.environment) -> MCP.Configuration {
-        if let folder = environment["SPLASH_FINISH_QUESTION_DIR"], !folder.isEmpty {
-            return MCP.Configuration(timeout: timeout, socketDirectory: URL(fileURLWithPath: folder, isDirectory: true),
-                                     environment: environment, version: AppBundle.version, launch: { _ in true })
-        }
-        return MCP.Configuration(timeout: timeout, environment: environment, version: AppBundle.version,
-                                 launch: { openQuestionLink(id: $0) })
+        MCP.Configuration(timeout: timeout, socketDirectory: questionDirectory(environment), environment: environment,
+                          version: AppBundle.version, launch: { openQuestionLink(id: $0, environment: environment) })
     }
     /// The form `hook codex` hands to the app for an accepted `request_user_input_async`: every
     /// question, and the absolute `codex` path of this environment (the app has no Homebrew PATH).
@@ -213,12 +238,11 @@ import SplashFinishCore
                                    codexPath: CodexQuestions.locateCodex(environment: environment), codexHome: home)
     }
     /// Sends Codex questions over the private question socket and returns once the app has them.
-    /// `SPLASH_FINISH_QUESTION_DIR` moves the socket for tests, which then pass their own `launch`.
+    /// `SPLASH_FINISH_QUESTION_DIR` moves the socket and the question link for tests.
     nonisolated static func deliverCodexQuestions(_ form: QuestionForm, environment: [String: String],
                                                   launch: ((String) -> Bool)? = nil) -> Bool {
-        let folder = environment["SPLASH_FINISH_QUESTION_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
-        let transport = QuestionTransport(directory: folder ?? QuestionTransport.defaultDirectory, connectTimeout: 5,
-                                          launch: launch ?? { folder == nil ? openQuestionLink(id: $0) : false })
+        let transport = QuestionTransport(directory: questionDirectory(environment), connectTimeout: 5,
+                                          launch: launch ?? { openQuestionLink(id: $0, environment: environment) })
         return transport.deliver(form)
     }
     /// Serves MCP on stdin/stdout until stdin closes. stdout carries only the protocol.
@@ -257,6 +281,45 @@ import SplashFinishCore
         }
         return lines
     }
+    /// `hook <agent> …` for one input: sends the event, hands Codex questions to the app and
+    /// returns the line to print (nil for Copilot, which reads no output). Best effort: it never
+    /// fails the agent's run and logs nothing agent-facing.
+    static func hookOutput(_ args: [String], input: Data, environment: [String: String]) -> String? {
+        let isAgy = args.count >= 2 && (args[1] == "agy" || args[1] == "antigravity")
+        let agyEvent = isAgy && args.count >= 3 && args[2] != "--managed-splash-finish" ? args[2] : nil
+        let output: String? = isAgy ? (agyEvent == "PreToolUse" ? "{\"decision\":\"allow\"}" : "{}")
+            : (args.count >= 2 && args[1] == "copilot" ? nil : "{}")
+        guard args.count >= 2, input.count <= 1_048_576 else { return output }
+        let discriminator: String?
+        if isAgy { discriminator = agyEvent }
+        else if args[1] == "copilot" && args.count == 4 && args[3] == "--managed-splash-finish" { discriminator = args[2] }
+        else { discriminator = nil }
+        guard var event = try? HookEvent.parse(agent: args[1], input: input, event: discriminator),
+              event.phase != "copilot-progress" else { return output }
+        // Claude Code, Codex and Antigravity run hooks on tool calls / model invocations.
+        // A running update only clears an existing entry, so skip process inspection
+        // and deep-link IPC entirely when the inbox has nothing to clear.
+        let shouldSend: Bool
+        if isAgy {
+            shouldSend = event.status != .running || hasInboxEntry(event.key, environment: environment)
+        } else {
+            shouldSend = args[1] == "copilot" || event.status != .running || event.phase != "progress"
+                || hasInboxEntry(event.key, environment: environment)
+        }
+        if shouldSend {
+            event.source = SourceNavigator.capture(environment: environment)
+            if isAgy && event.hookTimestamp == nil {
+                event.hookTimestamp = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            }
+            guard let url = try? DeepLink.eventURL(event), (try? send(url, environment: environment)) != nil else { return output }
+        }
+        // Codex questions: the cards with every question go over the private socket.
+        if args[1] == "codex", event.phase == "question",
+           let form = codexQuestionForm(input: input, environment: environment, source: event.source) {
+            _ = deliverCodexQuestions(form, environment: environment)
+        }
+        return output
+    }
     static func run(_ args: [String]) -> Int32 {
         guard let command = args.first else { return 0 }
         // The question hook prints `{}` itself when the worker opts out.
@@ -271,53 +334,13 @@ import SplashFinishCore
         }
         // Hook output must never deny tools, alter prompts or fail the agent's run.
         if command == "hook" {
-            let isAgy = args.count >= 2 && (args[1] == "agy" || args[1] == "antigravity")
-            let agyEvent = isAgy && args.count >= 3 && args[2] != "--managed-splash-finish" ? args[2] : nil
-            let agyOutput = agyEvent == "PreToolUse" ? "{\"decision\":\"allow\"}" : "{}"
-            do {
-                guard args.count >= 2 else { return 0 }
-                var input = Data()
-                while let chunk = try FileHandle.standardInput.read(upToCount: 16384), !chunk.isEmpty {
-                    input.append(chunk)
-                    if input.count > 1_048_576 {
-                        if isAgy { print(agyOutput) }
-                        else if args[1] != "copilot" { print("{}") }
-                        return 0
-                    }
-                }
-                let discriminator: String?
-                if isAgy { discriminator = agyEvent }
-                else if args[1] == "copilot" && args.count == 4 && args[3] == "--managed-splash-finish" { discriminator = args[2] }
-                else { discriminator = nil }
-                if var event = try HookEvent.parse(agent: args[1], input: input, event: discriminator) {
-                    if event.phase == "copilot-progress" { return 0 }
-                    // Claude Code, Codex and Antigravity run hooks on tool calls / model invocations.
-                    // A running update only clears an existing entry, so skip process inspection
-                    // and deep-link IPC entirely when the inbox has nothing to clear.
-                    let shouldSend: Bool
-                    if isAgy {
-                        shouldSend = event.status != .running || hasInboxEntry(event.key)
-                    } else {
-                        shouldSend = args[1] == "copilot" || event.status != .running || event.phase != "progress" || hasInboxEntry(event.key)
-                    }
-                    if shouldSend {
-                        event.source = SourceNavigator.capture()
-                        if isAgy && event.hookTimestamp == nil {
-                            event.hookTimestamp = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-                        }
-                        try send(DeepLink.eventURL(event))
-                    }
-                    // Codex questions: the cards with every question go over the private socket.
-                    if args[1] == "codex", event.phase == "question" {
-                        let environment = ProcessInfo.processInfo.environment
-                        if let form = codexQuestionForm(input: input, environment: environment, source: event.source) {
-                            _ = deliverCodexQuestions(form, environment: environment)
-                        }
-                    }
-                }
-            } catch { /* Best effort. Nothing agent-facing, no transcript or secret logging. */ }
-            if isAgy { print(agyOutput) }
-            else if args.count < 2 || args[1] != "copilot" { print("{}") }
+            guard args.count >= 2 else { return 0 }
+            var input = Data()
+            while let chunk = try? FileHandle.standardInput.read(upToCount: 16384), !chunk.isEmpty {
+                input.append(chunk)
+                if input.count > 1_048_576 { break }
+            }
+            if let output = hookOutput(args, input: input, environment: ProcessInfo.processInfo.environment) { print(output) }
             return 0
         }
         do {

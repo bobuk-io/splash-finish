@@ -194,9 +194,138 @@ final class CLITests: XCTestCase {
         XCTAssertEqual(source["item"] as? String, "call_7")
         XCTAssertEqual(object["client"] as? String, "codex")
         XCTAssertTrue(codex.calls.isEmpty, "the hook never runs codex")
-        // With a test socket folder and no fake app, nothing is opened and the delivery fails quickly.
+        // With a test socket folder and no app, nothing is opened: the link goes to <dir>/links and
+        // the delivery fails once nobody connects.
+        let previousOpen = CLI.openLink
+        let opened = LinkRecorder()
+        CLI.openLink = { opened.add($0); return true }
+        defer { CLI.openLink = previousOpen }
         XCTAssertFalse(CLI.deliverCodexQuestions(form, environment: environment))
+        XCTAssertEqual(opened.urls, [])
+        let links = try String(contentsOf: sockets.appendingPathComponent("links"), encoding: .utf8)
+        XCTAssertTrue(links.hasPrefix("splash-finish://question?id="), links)
     }
+
+    // MARK: - SPLASH_FINISH_QUESTION_DIR
+
+    /// With the variable, every transport waits on a socket in that folder and every link goes to
+    /// `<dir>/links`; without it, the links go to `openLink` (`/usr/bin/open`) as before.
+    @MainActor func testQuestionFolderTakesEveryLinkInsteadOfOpen() throws {
+        let previousOpen = CLI.openLink
+        let opened = LinkRecorder()
+        // Without the folder, event links "open" and question links fail, so nothing waits on the app.
+        CLI.openLink = { opened.add($0); return $0.host == "event" }
+        defer { CLI.openLink = previousOpen }
+        let home = URL(fileURLWithPath: "/tmp/sfl-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent("q", isDirectory: true)
+        let base = ["HOME": home.path, "PATH": "/nonexistent", "SPLASH_FINISH_HOME": home.appendingPathComponent("config").path]
+        let isolated = base.merging(["SPLASH_FINISH_QUESTION_DIR": folder.path]) { $1 }
+        func links() -> [String] {
+            ((try? String(contentsOf: folder.appendingPathComponent("links"), encoding: .utf8)) ?? "")
+                .split(separator: "\n").map(String.init)
+        }
+        func json(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
+        let stop = try json(["session_id": "s-stop", "hook_event_name": "Stop", "cwd": "/tmp/demo",
+                             "last_assistant_message": "Done"])
+        let codex = try json([
+            "session_id": "thread-1", "hook_event_name": "PostToolUse", "tool_name": "request_user_input_async",
+            "tool_use_id": "call_7", "cwd": "/tmp/demo",
+            "tool_input": ["questions": [["title": "Which database?", "options": ["Postgres", "SQLite"]]]],
+            "tool_response": ["accepted": true]])
+        let ask = try json([
+            "session_id": "s-ask", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "cwd": "/tmp/demo",
+            "tool_input": ["questions": [["question": "Which color?", "header": "Color",
+                                          "options": [["label": "Red"], ["label": "Blue"]]]]]])
+
+        // hook claude Stop: one event link.
+        XCTAssertEqual(CLI.hookOutput(["hook", "claude", "--managed-splash-finish"], input: stop, environment: isolated), "{}")
+        XCTAssertEqual(links().count, 1)
+        XCTAssertTrue(links()[0].hasPrefix("splash-finish://event?"), links()[0])
+        XCTAssertTrue(links()[0].contains("task=s-stop"), links()[0])
+
+        // hook codex: the event link, then the question link, and it waits for the app on the socket.
+        let codexApp = FakeQuestionApp(folder: folder, reply: [#"{"type":"received"}"#])
+        XCTAssertEqual(CLI.hookOutput(["hook", "codex", "--managed-splash-finish"], input: codex, environment: isolated), "{}")
+        let codexID = try XCTUnwrap(codexApp.finish())
+        XCTAssertEqual(codexApp.form?["client"] as? String, "codex")
+        XCTAssertEqual(links().count, 3)
+        XCTAssertTrue(links()[1].hasPrefix("splash-finish://event?") && links()[1].contains("task=thread-1"), links()[1])
+        XCTAssertEqual(links()[2], "splash-finish://question?id=\(codexID)")
+
+        // hook claude AskUserQuestion: the question link, and the answer from the socket.
+        let askApp = FakeQuestionApp(folder: folder, reply: [#"{"kind":"answer","answers":{"q0":{"values":["1"]}}}"#])
+        let output = CLI.claudeQuestionHookOutput(input: ask, environment: isolated)
+        let askID = try XCTUnwrap(askApp.finish())
+        XCTAssertTrue(output.contains(#""permissionDecision":"allow""#) && output.contains(#""Which color?":"Blue""#), output)
+        XCTAssertEqual(links().last, "splash-finish://question?id=\(askID)")
+
+        // mcp: an ask_choice call waits on the folder's socket after its question link.
+        let mcpApp = FakeQuestionApp(folder: folder, reply: [#"{"kind":"answer","answers":{"q":{"values":["0"]}}}"#])
+        let session = MCPSession(configuration: CLI.mcpConfiguration(timeout: 30, environment: isolated))
+        let answered = expectation(description: "ask_choice answered")
+        let result = LockedBox<[String: Any]>()
+        session.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": ["name": "ask_choice", "arguments": ["question": "Ship it?", "options": [["label": "Yes"], ["label": "No"]]]]],
+                       respond: { result.value = $0; answered.fulfill() })
+        wait(for: [answered], timeout: 10)
+        let mcpID = try XCTUnwrap(mcpApp.finish())
+        let structured = (result.value?["result"] as? [String: Any])?["structuredContent"] as? [String: Any]
+        XCTAssertEqual(structured?["selected"] as? [String], ["Yes"], "\(String(describing: result.value))")
+        XCTAssertEqual(links().last, "splash-finish://question?id=\(mcpID)")
+        XCTAssertEqual(links().count, 5)
+        XCTAssertEqual(opened.urls, [], "nothing is opened with SPLASH_FINISH_QUESTION_DIR")
+
+        // Without the variable, the same calls go to open and nothing is written to the folder.
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertEqual(CLI.hookOutput(["hook", "claude", "--managed-splash-finish"], input: stop, environment: base), "{}")
+        XCTAssertEqual(CLI.hookOutput(["hook", "codex", "--managed-splash-finish"], input: codex, environment: base), "{}")
+        XCTAssertEqual(CLI.claudeQuestionHookOutput(input: ask, environment: base), ClaudeQuestionHook.passThrough)
+        XCTAssertFalse(CLI.mcpConfiguration(timeout: 30, environment: base).launch(String(repeating: "a", count: 32)))
+        XCTAssertEqual(opened.urls.map(\.host), ["event", "event", "question", "question", "question"])
+        XCTAssertTrue(opened.urls[0].absoluteString.contains("task=s-stop"))
+        XCTAssertTrue(opened.urls[1].absoluteString.contains("task=thread-1"))
+        XCTAssertEqual(opened.urls[4].absoluteString, "splash-finish://question?id=" + String(repeating: "a", count: 32))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+}
+
+final class LinkRecorder: @unchecked Sendable {
+    private let lock = NSLock(); private var stored = [URL]()
+    func add(_ url: URL) { lock.lock(); stored.append(url); lock.unlock() }
+    var urls: [URL] { lock.lock(); defer { lock.unlock() }; return stored }
+}
+
+/// The app's side of one question socket in `folder`, on a background thread: it waits for the
+/// socket, reads the form and writes `reply` lines.
+final class FakeQuestionApp: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private let box = LockedBox<(id: String, form: [String: Any]?)>()
+    init(folder: URL, reply: [String]) {
+        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        Thread.detachNewThread { [box, done] in
+            defer { done.signal() }
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline {
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+                if let name = names.first(where: { $0.hasSuffix(".sock") && !existing.contains($0) }),
+                   let socket = UnixClient(path: folder.appendingPathComponent(name).path) {
+                    let form = socket.readObject()
+                    reply.forEach { socket.write($0 + "\n") }
+                    // Wait for the other side to finish (result and closed), then close.
+                    _ = socket.readObject()
+                    socket.close()
+                    box.value = (String(name.dropLast(5)), form)
+                    return
+                }
+                usleep(20_000)
+            }
+        }
+    }
+    /// The socket id once the exchange is over; nil when no socket appeared.
+    func finish() -> String? { done.wait(); return box.value?.id }
+    var form: [String: Any]? { box.value?.form }
 }
 
 final class LockedBox<Value>: @unchecked Sendable {

@@ -19,6 +19,8 @@ let package = Package(
                           resources: [.copy("Resources/Integrations"), .copy("Resources/Orca")]),
         .testTarget(name: "SplashFinishCoreTests", dependencies: ["SplashFinishCore", kit("BobukCore")]),
         .testTarget(name: "SplashFinishTests", dependencies: ["SplashFinish", kit("BobukCore"), kit("BobukSystem"),
-                                                              kit("BobukUI"), kit("BobukUpdates")])
+                                                              kit("BobukUI"), kit("BobukUpdates")]),
+        // End-to-end questions with real agents; runs only with SPLASH_FINISH_E2E=1 (Tests/E2E/expect_tests.sh).
+        .testTarget(name: "SplashFinishE2ETests", dependencies: ["SplashFinish", "SplashFinishCore"])
     ]
 )
