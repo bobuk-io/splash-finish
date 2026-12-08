@@ -15,6 +15,8 @@ import SplashFinishCore
     private var ended = false
     private var receivedForm = false
     var onQuestion: ((QuestionForm) -> Void)?
+    /// Codex questions are handed over, not answered on the socket: the app keeps the cards.
+    var onDelivery: ((QuestionForm) -> Void)?
     var onResult: ((Bool, String?) -> Void)?
     var onEnd: (() -> Void)?
 
@@ -54,7 +56,11 @@ import SplashFinishCore
                     if !self.receivedForm {
                         guard let decoded = try? JSONDecoder().decode(QuestionForm.self, from: line),
                               let form = try? decoded.validated() else { self.end(); return }
-                        self.receivedForm = true; self.onQuestion?(form)
+                        self.receivedForm = true
+                        if form.kind == .codex, form.codex != nil, let onDelivery = self.onDelivery {
+                            onDelivery(form); self.confirmDelivery(); return
+                        }
+                        self.onQuestion?(form)
                     } else if let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let type = object["type"] as? String {
                         if type == "result", let ok = object["ok"] as? Bool { self.onResult?(ok, object["message"] as? String) }
                         else if type == "closed" { self.end(); return }
@@ -70,6 +76,12 @@ import SplashFinishCore
             MainActor.assumeIsolated { if error != nil { self?.end() } }
         })
         return true
+    }
+    /// Confirms a delivered form and closes the socket without `onEnd`: the cards stay.
+    private func confirmDelivery() {
+        ended = true
+        let line = Data(#"{"type":"received"}"#.utf8) + Data([10])
+        connection.send(content: line, completion: .contentProcessed { [connection] _ in connection.cancel() })
     }
     func end() {
         guard !ended else { return }; ended = true
@@ -89,6 +101,7 @@ private struct QuestionItemView: View {
     let question: QuestionForm.Item
     let form: QuestionForm
     let tokens: ThemeTokens
+    var readOnly = false
     @Binding var draft: AnswerDraft
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -113,7 +126,7 @@ private struct QuestionItemView: View {
                         }
                         Spacer()
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).disabled(readOnly)
                     // ⌘1…⌘9 select options without stealing plain digits from text fields.
                     .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
                     .help(index < 9 ? "\(option.label) (⌘\(index + 1))" : option.label)
@@ -122,7 +135,7 @@ private struct QuestionItemView: View {
                         .textFieldStyle(.roundedBorder).padding(.leading, 20)
                 }
             }
-            if form.allowsCustomAnswer {
+            if form.allowsCustomAnswer && !readOnly {
                 TextField("Your own answer (optional)", text: $draft.customText)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: draft.customText) { _, value in if question.type == "single" && !value.isEmpty { draft.values.removeAll() } }
@@ -141,6 +154,8 @@ struct QuestionView: View {
     let leave: () -> Void
     let submitting: Bool
     let error: String?
+    /// The card shows the questions and options without Submit, e.g. Codex without `codex`.
+    var readOnly = false
     var tokens: ThemeTokens = ThemeTokens(colors: ThemePreset.amber.colors(dark: true))
     var palette: PickerPalette = .bobukAmber
     @State private var drafts: [String: AnswerDraft] = [:]
@@ -155,25 +170,33 @@ struct QuestionView: View {
             }
             if let title = question.title, !title.isEmpty { Text(title).font(.headline) }
             ForEach(question.questions) { item in
-                QuestionItemView(question: item, form: question, tokens: tokens, draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
+                QuestionItemView(question: item, form: question, tokens: tokens, readOnly: readOnly,
+                                 draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
                 if item.id != question.questions.last?.id { Rectangle().fill(tokens.strokeColor).frame(height: 1) }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(tokens.dangerColor) }
+            if let error { Text(error).font(.caption).foregroundStyle(tokens.dangerColor).fixedSize(horizontal: false, vertical: true) }
+            if readOnly {
+                Text("Read-only: Splash Finish found no `codex` command to answer through.")
+                    .font(.caption).foregroundStyle(tokens.mutedColor).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button(question.kind.leaveLabel, action: leave)
                     .buttonStyle(QuietButtonStyle(palette: palette, height: 28))
                     .help(question.kind.leaveHelp)
                 Spacer()
+                if !readOnly { submitButton }
+            }
+        }.padding(12)
+            .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
+    }
+    private var submitButton: some View {
                 Button(submitting ? "Submitting…" : "Submit") {
                     submit(Self.response(for: question, drafts: drafts))
                 }.buttonStyle(QuietButtonStyle(palette: palette, prominent: true, height: 28))
                     .disabled(!canSubmit || submitting)
                     .keyboardShortcut(.return, modifiers: .command)
                     .help("Submit the answers to \(question.kind.displayName) (⌘⏎)")
-            }
-        }.padding(12)
-            .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
     }
 }
 

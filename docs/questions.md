@@ -1,8 +1,8 @@
 # Answering questions in Splash Finish
 
 Splash Finish can show a question with choices from an agent as a card in its inbox and
-send your answer back. pi (through pi-agent-ask), Claude Code (`AskUserQuestion`) and MCP
-clients (the `ask_choice` tool of `splash-finish mcp`) use it today; Codex uses the same form.
+send your answer back. pi (through pi-agent-ask), Claude Code (`AskUserQuestion`), Codex
+(`request_user_input_async`) and MCP clients (the `ask_choice` tool of `splash-finish mcp`) use it.
 
 ## The shared form
 
@@ -31,7 +31,7 @@ The button on the left closes the card without an answer:
 |---|---|---|
 | pi | **Answer in pi** | pi's own dialog stays open; an Orca or Rex terminal is brought forward |
 | Claude Code | **Answer in terminal** | the hook prints `{}` and Claude Code asks its usual question; the terminal is brought forward |
-| Codex | **Answer in Codex** | the question stays in Codex |
+| Codex | **Answer in Codex** | the question stays in Codex; the terminal is brought forward |
 | MCP client | **Skip** | the tool call gets no answer |
 
 Leaving or dismissing the card always closes its socket first, so the client is released
@@ -41,7 +41,7 @@ navigation error instead of keeping the card.
 
 ## Transport
 
-1. The command-line side (`splash-finish hook claude AskUserQuestion`, `splash-finish mcp`,
+1. The command-line side (`splash-finish hook claude AskUserQuestion`, `splash-finish hook codex`, `splash-finish mcp`,
    the local MCP endpoint in the app, or the pi extension) creates the folder `/tmp/sf-<uid>` with mode `0700` if it is missing and
    refuses it when it is not a folder owned by you with no group or other access.
 2. It listens on a new socket `/tmp/sf-<uid>/<id>.sock`, where `<id>` is 32 random hex
@@ -201,6 +201,35 @@ default 900 seconds.
 - **Bionic** and **Unsloth Studio** add MCP servers only in their own windows. Paste the
   command and the argument `mcp`, or the URL with the `Authorization` header, from
   **Integrations…**. Unsloth Studio refuses local commands while Remote or LAN access is on.
+
+## Codex
+
+Codex asks with `request_user_input_async` and keeps working while the question waits. The
+Codex hooks (`splash-finish install-skills --agent codex`, trusted in `/hooks`) see each
+accepted call in `PostToolUse`:
+
+- Every question becomes its own card: its title, its options (plain strings in Codex) and
+  a field for your own answer. A question may have no options; then you write the answer.
+- The cards of a session hide its "Codex has a question" entry. They stay during tool
+  activity and after the turn ends, because the question is still open in Codex.
+- **Submit** runs `codex queue --thread <session> --message <reply>` once, with Codex's
+  own reply envelope for that one question. On success the card closes. On an error the
+  card stays and shows it; nothing retries. Codex runs the queued answer as your next
+  message, at once when it is idle or after its current turn.
+- When you answer in Codex (or Codex Desktop) instead, the reply closes only the cards it
+  answers. Any other prompt, an interrupt or the end of the session closes all of them.
+- `splash-finish hook codex` passes the absolute path of `codex` from its own `PATH`, and
+  `CODEX_HOME` when set, because the app has no Homebrew `PATH`. Without a `codex` path the
+  cards are read-only: questions and options, no Submit.
+- The questions reach the app the same way as other forms (see Transport), except that the
+  hook does not wait for an answer: the app confirms with `{"type":"received"}` and the
+  socket closes. The cards live only in the app and are gone after a restart; the session's
+  question entry stays.
+
+Live delivery needs the running Codex and `codex queue` to share Codex's local app-server
+daemon; otherwise the answer waits in the thread's queue until the thread is resumed. Codex
+Desktop is being checked by the issue author. Research, Codex commit and source files:
+[codex-questions.md](codex-questions.md).
 
 ## pi
 

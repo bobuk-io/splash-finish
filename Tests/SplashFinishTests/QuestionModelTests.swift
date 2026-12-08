@@ -88,4 +88,141 @@ final class QuestionModelTests: XCTestCase {
             XCTAssertNil(model.attention.first { $0.task.hasPrefix(QuestionTask.prefix) }, "the card goes away")
         }
     }
+
+    // MARK: - Codex questions
+
+    @MainActor private func codexModel() -> (AppModel, URL) {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let model = AppModel(stateURL: root.appendingPathComponent("state.json"))
+        model.respectFocus = false
+        return (model, root)
+    }
+    private func codexForm(codexPath: String?, codexHome: String? = nil) throws -> QuestionForm {
+        let questions = (0..<3).map {
+            CodexQuestion(session: "thread-1", item: "call_7", index: $0, title: "Question \($0)?", options: $0 == 1 ? [] : ["Yes", "No"])
+        }
+        return try XCTUnwrap(CodexQuestions.form(questions, project: "demo", source: nil, codexPath: codexPath, codexHome: codexHome))
+    }
+    @MainActor private func cards(_ model: AppModel) -> [String: QuestionForm] { model.questions.filter { $0.value.codex != nil } }
+    @MainActor private func wait(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertTrue(condition(), "timed out", file: file, line: line)
+    }
+    private func prompt(_ text: String) throws -> AgentEvent {
+        let json: [String: Any] = ["session_id": "thread-1", "hook_event_name": "UserPromptSubmit", "cwd": "/tmp/demo",
+                                   "transcript_path": "/tmp/t.jsonl", "prompt": text]
+        return try XCTUnwrap(HookEvent.parse(agent: "codex", input: JSONSerialization.data(withJSONObject: json)))
+    }
+
+    @MainActor func testCodexQuestionsAreAnswerableOnlyWithACodexPath() throws {
+        let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+        // The #3 entry of the session gives way to the cards.
+        model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
+        model.presentCodex(try codexForm(codexPath: "/opt/homebrew/bin/codex"))
+        XCTAssertEqual(cards(model).count, 3)
+        XCTAssertEqual(model.attention.count, 3)
+        XCTAssertTrue(model.attention.allSatisfy { model.questionID(for: $0) != nil })
+        XCTAssertTrue(cards(model).values.allSatisfy { !$0.isReadOnly }, "Submit is shown")
+        model.presentCodex(try codexForm(codexPath: "/opt/homebrew/bin/codex"))
+        XCTAssertEqual(cards(model).count, 3, "a repeated delivery adds no cards")
+
+        let (other, otherRoot) = codexModel(); defer { try? FileManager.default.removeItem(at: otherRoot) }
+        other.presentCodex(try codexForm(codexPath: nil))
+        XCTAssertEqual(cards(other).count, 3)
+        XCTAssertTrue(cards(other).values.allSatisfy(\.isReadOnly), "no Submit without codex")
+        let id = try XCTUnwrap(cards(other).keys.first)
+        let item = try XCTUnwrap(other.questions[id]?.questions.first)
+        other.answerQuestion(id: id, value: .init(answers: [item.id: .init(values: [], customText: "x")]))
+        XCTAssertEqual(other.questionErrors[id], "Answer this question in Codex.")
+        XCTAssertFalse(other.submittingQuestions.contains(id))
+    }
+
+    @MainActor func testSubmitQueuesOnceAndAReplyClosesOnlyItsCard() throws {
+        let codex = try FakeCodex(); defer { codex.remove() }
+        let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+        let codexHome = root.appendingPathComponent("codex-home").path
+        model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
+        model.presentCodex(try codexForm(codexPath: codex.path, codexHome: codexHome))
+        let byIndex = Dictionary(uniqueKeysWithValues: cards(model).map { ($0.value.codex!.index!, $0.key) })
+
+        // Submit on question 2 runs `codex queue` once and closes that card.
+        let second = try XCTUnwrap(model.questions[byIndex[2]!])
+        model.answerQuestion(id: byIndex[2]!, value: .init(answers: [second.questions[0].id: .init(values: ["1"])]))
+        XCTAssertTrue(model.submittingQuestions.contains(byIndex[2]!))
+        wait { model.questions[byIndex[2]!] == nil }
+        let calls = codex.calls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(Array(calls[0].prefix(4)), ["queue", "--thread", "thread-1", "--message"])
+        XCTAssertEqual(calls[0].last, "CODEX_HOME=\(codexHome)")
+        XCTAssertEqual(CodexQuestions.answeredIDs(prompt: calls[0][4]), [#"["request_user_input_async","call_7",2]"#])
+        XCTAssertTrue(calls[0][4].contains(#""answer":"No""#))
+
+        // The person answers question 0 in Codex: only that card closes.
+        let reply = CodexQuestions.replyEnvelope([(CodexQuestion(session: "thread-1", item: "call_7", index: 0, title: "Question 0?"), "Yes")])
+        model.receive(try prompt(reply))
+        XCTAssertNil(model.questions[byIndex[0]!])
+        XCTAssertNotNil(model.questions[byIndex[1]!])
+        XCTAssertEqual(model.attention.count, 1, "the session entry stays hidden behind the last card")
+
+        // A plain prompt closes the session's questions, as in #3.
+        model.receive(try prompt("Use Postgres"))
+        XCTAssertTrue(cards(model).isEmpty)
+        XCTAssertTrue(model.attention.isEmpty)
+        XCTAssertEqual(codex.calls.count, 1)
+    }
+
+    @MainActor func testLastReplyAlsoClosesTheSessionEntry() throws {
+        let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+        model.receive(AgentEvent(task: "thread-1", agent: "Codex", status: .attention, title: "Question 0?", phase: "question"))
+        model.presentCodex(try codexForm(codexPath: "/opt/codex"))
+        let all = (0..<3).map { (CodexQuestion(session: "thread-1", item: "call_7", index: $0, title: "Question \($0)?"), "a") }
+        model.receive(try prompt(CodexQuestions.replyEnvelope(all)))
+        XCTAssertTrue(cards(model).isEmpty)
+        XCTAssertTrue(model.attention.isEmpty)
+    }
+
+    @MainActor func testFailedCodexQueueKeepsTheCardWithItsErrorAndDoesNotRetry() throws {
+        let codex = try FakeCodex(); defer { codex.remove() }
+        codex.fail()
+        let (model, root) = codexModel(); defer { try? FileManager.default.removeItem(at: root) }
+        model.presentCodex(try codexForm(codexPath: codex.path))
+        let (id, card) = try XCTUnwrap(cards(model).first { $0.value.codex?.index == 1 })
+        model.answerQuestion(id: id, value: .init(answers: [card.questions[0].id: .init(values: [], customText: "billing")]))
+        wait { !model.submittingQuestions.contains(id) }
+        XCTAssertNotNil(model.questions[id], "the card stays")
+        XCTAssertEqual(model.questionErrors[id], "codex queue failed: no thread named thread-1")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(codex.calls.count, 1, "no automatic retry")
+        XCTAssertTrue(codex.calls[0][4].contains(#""answer":"billing""#))
+    }
+}
+
+/// A stand-in `codex` in a temporary folder. It records each call and never starts a real Codex.
+struct FakeCodex {
+    let folder: URL
+    var path: String { folder.appendingPathComponent("codex").path }
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("splash-finish-codex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        { for a in "$@"; do printf '%s\\0' "$a"; done; printf 'CODEX_HOME=%s\\0\\036' "$CODEX_HOME"; } >> "$0.calls"
+        if [ -f "$0.fail" ]; then echo "no thread named $3" >&2; exit 3; fi
+        echo "Queued message 1 for thread $3."
+        """
+        try Data(script.utf8).write(to: folder.appendingPathComponent("codex"))
+        chmod(path, 0o755)
+    }
+    func fail() { FileManager.default.createFile(atPath: path + ".fail", contents: Data()) }
+    var calls: [[String]] {
+        guard let data = FileManager.default.contents(atPath: path + ".calls") else { return [] }
+        return String(decoding: data, as: UTF8.self).split(separator: "\u{1e}").map {
+            $0.split(separator: "\0", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }
+        }
+    }
+    func remove() { try? FileManager.default.removeItem(at: folder) }
 }

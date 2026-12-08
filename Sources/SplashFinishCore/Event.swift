@@ -32,15 +32,18 @@ public struct AgentEvent: Codable, Equatable, Identifiable, Sendable {
     public var sequence: Int64?
     public var phase: String?
     public var hookTimestamp: Int64?
+    /// Codex question ids (`questionItemId`) that a `question-reply` prompt answers.
+    public var questionReplies: [String]?
     public var key: String { agent.lowercased() + ":" + task }
 
     public init(id: String = UUID().uuidString, task: String, agent: String, status: EventStatus,
                 title: String, detail: String = "", project: String = "", source: EventSource? = nil,
                 date: Date = Date(), run: Int64? = nil, sequence: Int64? = nil, phase: String? = nil,
-                hookTimestamp: Int64? = nil) {
+                hookTimestamp: Int64? = nil, questionReplies: [String]? = nil) {
         self.id = id; self.task = task; self.agent = agent; self.status = status
         self.title = title; self.detail = detail; self.project = project; self.source = source; self.date = date
         self.run = run; self.sequence = sequence; self.phase = phase; self.hookTimestamp = hookTimestamp
+        self.questionReplies = questionReplies
     }
 
     public func validated() throws -> Self {
@@ -49,10 +52,16 @@ public struct AgentEvent: Codable, Equatable, Identifiable, Sendable {
         guard (run == nil && sequence == nil) || (run != nil && sequence != nil && run! >= 0 && sequence! >= 0) else {
             throw EventError.invalid("Event run and sequence must both be non-negative integers")
         }
-        guard phase == nil || phase == "progress" || phase == "question" || phase == "copilot-progress" || phase == "copilot-stop" else {
+        guard phase == nil || phase == "progress" || phase == "question" || phase == "question-reply" || phase == "copilot-progress" || phase == "copilot-stop" else {
             throw EventError.invalid("Invalid event phase")
         }
         guard hookTimestamp == nil || hookTimestamp! >= 0 else { throw EventError.invalid("Invalid hook timestamp") }
+        if let questionReplies {
+            guard phase == "question-reply", !questionReplies.isEmpty, questionReplies.count <= CodexQuestions.maxQuestions,
+                  questionReplies.allSatisfy({ !$0.isEmpty && $0.utf8.count <= CodexQuestions.maxIDBytes }) else {
+                throw EventError.invalid("Invalid question replies")
+            }
+        }
         var event = self
         event.agent = Self.clean(agent, limit: 40)
         event.title = MessageText.clean(title)
@@ -93,6 +102,9 @@ public enum DeepLink {
                       "title": event.title, "detail": event.detail, "project": event.project]
         if let phase = event.phase { fields["phase"] = phase }
         if let timestamp = event.hookTimestamp { fields["hook-timestamp"] = String(timestamp) }
+        if let replies = event.questionReplies, let data = try? JSONSerialization.data(withJSONObject: replies) {
+            fields["question-replies"] = String(decoding: data, as: UTF8.self)
+        }
         if let run = event.run, let sequence = event.sequence {
             fields["run"] = String(run); fields["sequence"] = String(sequence)
         }
@@ -138,8 +150,10 @@ public enum DeepLink {
         }
         let hookTimestamp = fields["hook-timestamp"].flatMap(Int64.init)
         guard fields["hook-timestamp"] == nil || hookTimestamp != nil else { throw EventError.invalid("Invalid hook timestamp") }
+        let replies = fields["question-replies"].flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String] }
+        guard fields["question-replies"] == nil || replies != nil else { throw EventError.invalid("Invalid question replies") }
         return try AgentEvent(id: fields["id"] ?? UUID().uuidString, task: task, agent: agent, status: status,
                               title: fields["title"] ?? "", detail: fields["detail"] ?? "", project: fields["project"] ?? "", source: source,
-                              run: run, sequence: sequence, phase: fields["phase"], hookTimestamp: hookTimestamp).validated()
+                              run: run, sequence: sequence, phase: fields["phase"], hookTimestamp: hookTimestamp, questionReplies: replies).validated()
     }
 }

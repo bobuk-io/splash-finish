@@ -129,6 +129,18 @@ final class InboxTests: XCTestCase {
         try inbox.receive(AgentEvent(task: "s", agent: "Codex", status: .running, title: "Working"))
         XCTAssertTrue(inbox.items.isEmpty)
     }
+    func testCodexQuestionReplyKeepsTheQuestionEntryButClearsOthers() throws {
+        var inbox = Inbox()
+        try inbox.receive(AgentEvent(task: "s", agent: "Codex", status: .attention, title: "Question?", phase: "question"))
+        try inbox.receive(AgentEvent(task: "s", agent: "Codex", status: .running, title: "Working", phase: "question-reply",
+                                     questionReplies: [#"["request_user_input_async","call",0]"#]))
+        XCTAssertEqual(inbox.items.first?.title, "Question?", "other questions of the session may still be open")
+        try inbox.receive(AgentEvent(task: "s", agent: "Codex", status: .done, title: "Finished"))
+        try inbox.receive(AgentEvent(task: "s", agent: "Codex", status: .running, title: "Working", phase: "question-reply",
+                                     questionReplies: ["q"]))
+        XCTAssertTrue(inbox.items.isEmpty)
+        XCTAssertThrowsError(try AgentEvent(task: "s", agent: "Codex", status: .running, title: "x", questionReplies: ["q"]).validated())
+    }
     func testAgentKeysAreNormalized() throws {
         var inbox = Inbox()
         try inbox.receive(AgentEvent(task: "s", agent: "Claude Code", status: .done, title: "x"))

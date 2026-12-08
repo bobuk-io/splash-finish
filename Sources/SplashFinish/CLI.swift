@@ -202,6 +202,25 @@ import SplashFinishCore
         return MCP.Configuration(timeout: timeout, environment: environment, version: AppBundle.version,
                                  launch: { openQuestionLink(id: $0) })
     }
+    /// The form `hook codex` hands to the app for an accepted `request_user_input_async`: every
+    /// question, and the absolute `codex` path of this environment (the app has no Homebrew PATH).
+    nonisolated static func codexQuestionForm(input: Data, environment: [String: String], source: EventSource?) -> QuestionForm? {
+        guard input.count <= 1_048_576, let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],
+              let questions = CodexQuestions.parse(postToolUse: json), !questions.isEmpty else { return nil }
+        let project = (json["cwd"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+        let home = environment["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+        return CodexQuestions.form(questions, project: project, source: source,
+                                   codexPath: CodexQuestions.locateCodex(environment: environment), codexHome: home)
+    }
+    /// Sends Codex questions over the private question socket and returns once the app has them.
+    /// `SPLASH_FINISH_QUESTION_DIR` moves the socket for tests, which then pass their own `launch`.
+    nonisolated static func deliverCodexQuestions(_ form: QuestionForm, environment: [String: String],
+                                                  launch: ((String) -> Bool)? = nil) -> Bool {
+        let folder = environment["SPLASH_FINISH_QUESTION_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        let transport = QuestionTransport(directory: folder ?? QuestionTransport.defaultDirectory, connectTimeout: 5,
+                                          launch: launch ?? { folder == nil ? openQuestionLink(id: $0) : false })
+        return transport.deliver(form)
+    }
     /// Serves MCP on stdin/stdout until stdin closes. stdout carries only the protocol.
     static func runMCP(timeout: TimeInterval) -> Int32 {
         signal(SIGPIPE, SIG_IGN)
@@ -287,6 +306,13 @@ import SplashFinishCore
                             event.hookTimestamp = Int64((Date().timeIntervalSince1970 * 1000).rounded())
                         }
                         try send(DeepLink.eventURL(event))
+                    }
+                    // Codex questions: the cards with every question go over the private socket.
+                    if args[1] == "codex", event.phase == "question" {
+                        let environment = ProcessInfo.processInfo.environment
+                        if let form = codexQuestionForm(input: input, environment: environment, source: event.source) {
+                            _ = deliverCodexQuestions(form, environment: environment)
+                        }
                     }
                 }
             } catch { /* Best effort. Nothing agent-facing, no transcript or secret logging. */ }

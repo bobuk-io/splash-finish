@@ -49,16 +49,19 @@ public enum HookEvent {
             status = .attention
             title = json["title"] as? String ?? "Needs your attention"
             detail = json["message"] as? String ?? "Waiting for your input"
-        case "PostToolUse" where agent == "codex" && tool == "request_user_input_async":
-            let response = (json["tool_response"] as? [String: Any]) ?? (json["tool_response"] as? String).flatMap {
-                (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
-            }
-            guard response?["accepted"] as? Bool == true else { return nil }
-            let input = json["tool_input"] as? [String: Any]
-            let questions = input?["questions"] as? [[String: Any]]
-            let question = questions?.first?["title"] as? String
-            status = .attention; title = question ?? "Codex has a question"
-            detail = "Waiting for your input"; phase = "question"
+        case "PostToolUse" where agent == "codex" && tool == CodexQuestions.toolName:
+            // Every question is kept by CodexQuestions.parse; the inbox entry names the first.
+            guard let questions = CodexQuestions.parse(postToolUse: json) else { return nil }
+            status = .attention; title = questions.first?.title ?? "Codex has a question"
+            let extra = max(0, questions.count - 1)
+            detail = extra > 0 ? "+\(extra) more question\(extra == 1 ? "" : "s") — waiting for your input" : "Waiting for your input"
+            phase = "question"
+        case "UserPromptSubmit" where agent == "codex" && CodexQuestions.answeredIDs(prompt: json["prompt"] as? String ?? "") != nil:
+            // An answer to some Codex questions closes only their cards.
+            let ids = CodexQuestions.answeredIDs(prompt: json["prompt"] as? String ?? "") ?? []
+            return try AgentEvent(task: session, agent: display, status: .running, title: "Working", project: project,
+                                  source: source, phase: "question-reply",
+                                  questionReplies: ids.filter { !$0.isEmpty && $0.utf8.count <= CodexQuestions.maxIDBytes }).validated()
         case "UserPromptSubmit", "PostToolUse", "Interrupt", "SessionEnd":
             status = .running; title = "Working"
             if name == "PostToolUse" { phase = "progress" }

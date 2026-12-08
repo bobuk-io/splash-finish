@@ -170,7 +170,8 @@ struct InboxList<Content: View>: View {
                     if let id = model.questionID(for: event), let question = model.questions[id] {
                         QuestionView(question: question, submit: { model.answerQuestion(id: id, value: $0) },
                                      leave: { model.leaveQuestion(id: id) }, submitting: model.submittingQuestions.contains(id),
-                                     error: model.questionErrors[id], tokens: tokens, palette: palette).id(event.key)
+                                     error: model.questionErrors[id], readOnly: question.isReadOnly,
+                                     tokens: tokens, palette: palette).id(event.key)
                     } else {
                         NotificationRow(event: event, onOpen: { onOpen(event) }, onDismiss: { model.dismiss(event) },
                                         selected: model.selectedKey == event.key, tokens: tokens, palette: palette).id(event.key)

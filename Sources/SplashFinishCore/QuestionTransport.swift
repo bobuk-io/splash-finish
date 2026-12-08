@@ -132,6 +132,66 @@ public final class QuestionTransport: @unchecked Sendable {
         }
     }
 
+    /// Hands a form to the app without waiting for an answer, e.g. Codex questions, which the
+    /// app answers itself. True once the app confirms it with `{"type":"received"}`.
+    public func deliver(_ form: QuestionForm) -> Bool {
+        guard let formData = try? JSONEncoder().encode(form.validated()), formData.count <= Self.maxBytes else { return false }
+        var pipeFDs: [Int32] = [-1, -1]
+        guard pipe(&pipeFDs) == 0 else { return false }
+        lock.lock(); wakeFDs = pipeFDs; let alreadyCancelled = cancelled; lock.unlock()
+        defer {
+            lock.lock(); wakeFDs = [-1, -1]; lock.unlock()
+            close(pipeFDs[0]); close(pipeFDs[1])
+        }
+        guard !alreadyCancelled, let (listener, path) = listen() else { return false }
+        var listenerOpen = true
+        func closeListener() { if listenerOpen { close(listener); unlink(path); listenerOpen = false } }
+        defer { closeListener() }
+        let id = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        guard launch(id) else { return false }
+        let deadline = Date().addingTimeInterval(connectTimeout)
+        var client: Int32 = -1
+        while client < 0 {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return false }
+            switch wait(listener, wake: pipeFDs[0], timeout: remaining) {
+            case .stop: return false
+            case .timeout: continue
+            case .ready:
+                let fd = accept(listener, nil, nil)
+                guard fd >= 0 else { continue }
+                var peer = uid_t(), group = gid_t()
+                guard getpeereid(fd, &peer, &group) == 0, peer == getuid() else { close(fd); continue }
+                client = fd
+            }
+        }
+        closeListener()
+        defer { close(client) }
+        var on: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        guard send(client, formData + Data([10])) else { return false }
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let remaining = deadline.timeIntervalSinceNow + connectTimeout
+            guard remaining > 0 else { return false }
+            switch wait(client, wake: pipeFDs[0], timeout: remaining) {
+            case .stop: return false
+            case .timeout: continue
+            case .ready:
+                let count = read(client, &chunk, chunk.count)
+                if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                guard count > 0 else { return false }
+                buffer.append(contentsOf: chunk[0..<count])
+                guard buffer.count <= 4096 else { return false }
+                if let newline = buffer.firstIndex(of: 10) {
+                    let object = (try? JSONSerialization.jsonObject(with: Data(buffer[buffer.startIndex..<newline]))) as? [String: Any]
+                    return object?["type"] as? String == "received"
+                }
+            }
+        }
+    }
+
     private enum Wait { case ready, timeout, stop }
     private func wait(_ fd: Int32, wake: Int32, timeout: TimeInterval) -> Wait {
         lock.lock(); let stop = cancelled; lock.unlock()

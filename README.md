@@ -148,7 +148,7 @@ splash-finish uninstall-skills --agent codex
 |---|---|---|
 | Claude Code | user skill and `~/.claude/settings.json` hooks | `Stop`, `StopFailure`, permission and supported input notifications |
 | Claude Code questions (opt-in) | one `PreToolUse` group in `~/.claude/settings.json` with matcher `^AskUserQuestion$` and timeout 3600 s | `AskUserQuestion` is shown and answered in Splash Finish; no other tool is gated. See [Answering questions in Splash Finish](#answering-questions-in-splash-finish) |
-| Codex | user skill and `~/.codex/hooks.json` hooks | `Stop`, `PermissionRequest`, and accepted async questions when exposed through `PostToolUse`; `/hooks` trust required |
+| Codex | user skill and `~/.codex/hooks.json` hooks | `Stop`, `PermissionRequest`, and accepted async questions (`request_user_input_async` in `PostToolUse`): every question is a card, answered through `codex queue`, read-only when `codex` is not found (Codex Desktop: being checked by the issue author). See [Answering questions in Splash Finish](#answering-questions-in-splash-finish); `/hooks` trust required |
 | GitHub Copilot CLI | user skill and `~/.copilot/hooks/splash-finish.json` | turn end, new prompt, session end, and supported permission/input notifications |
 | Antigravity (`agy`) | native plugin at `~/.gemini/config/plugins/splash-finish` (`plugin.json`, `hooks.json`, and skill) | `Stop` (with final reply preview, errors, and cancellation), `ask_question` prompts, and new-turn clearing via `PreInvocation` |
 | pi | user skill and `~/.pi/agent/extensions/splash-finish.ts` | settled, extension UI prompts, common question tools, errors and interruption |
@@ -169,7 +169,7 @@ In 0.3.11, Codex hook events with an explicitly null or empty transcript path ar
 
 Completions mean **the agent stopped responding**, not that its claims or tests were independently verified. Agent hook APIs and external tools vary by version; not every possible request for input is observable. Background agents, remote containers and hosts that do not expose the local macOS app may need to send events explicitly. Claude Code can emit the sandbox network permission notification after a delay. Other installed hooks may change agent behavior after a `Stop` event; Splash Finish is only an observer and cannot predict subsequent continuation.
 
-Codex async question cards remain in the inbox during tool activity, and are cleared when the user sends a prompt or the session ends. The next completion replaces the question. Availability depends on the Codex host exposing the question tool to hooks; Splash Finish cannot answer the question itself.
+Codex async questions (`request_user_input_async`) open as one card per question, with the question's options and a field for your own answer. They remain during tool activity. **Submit** runs `codex queue --thread <session>` once with Codex's reply envelope for that question; on an error the card stays and shows it, without a retry. An answer given in Codex closes only the cards it answers; any other prompt or the end of the session closes them all. The hook passes the absolute path of `codex` from its own `PATH`; when there is none, the cards are read-only. Live delivery needs Codex's local app-server daemon; Codex Desktop is being checked by the issue author. Details: [docs/codex-questions.md](docs/codex-questions.md). Availability depends on the Codex host exposing the question tool to hooks.
 
 Open **Integrations…** in the menu bar or run `splash-finish doctor` to inspect installed files, hooks, update availability, and the last recorded event. Codex hook trust is not exposed to the inspector; use `/hooks` to check it. Event timestamps are recorded only by app versions supporting this feature.
 
@@ -177,7 +177,7 @@ The installer preserves unrelated hooks/settings, rejects unmanaged files and sy
 
 ### Answering questions in Splash Finish
 
-Questions with choices from pi, Claude Code and MCP clients (`ask_choice`) open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
+Questions with choices from pi, Claude Code, Codex (`request_user_input_async`) and MCP clients (`ask_choice`) open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
 
 The leave button closes the card without answering and leaves the question to the client: **Answer in pi**, **Answer in terminal** (Claude Code), **Answer in Codex**, or **Skip** for MCP clients. If the app is unavailable or a form is unsupported, the client asks as it always does.
 

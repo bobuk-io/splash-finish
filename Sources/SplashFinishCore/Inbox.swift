@@ -72,6 +72,11 @@ public struct Inbox: Codable, Equatable, Sendable {
             if event.phase == "progress", items.contains(where: { $0.key == event.key && ($0.status == .done || $0.phase == "question") }) {
                 return false
             }
+            // An answer to some Codex questions leaves the session's question entry; the app
+            // closes the answered cards and sends a plain update once none are left.
+            if event.phase == "question-reply", items.contains(where: { $0.key == event.key && $0.phase == "question" }) {
+                return false
+            }
             items.removeAll { $0.key == event.key }
             cancelShortSnoozeIfEmpty()
             return false

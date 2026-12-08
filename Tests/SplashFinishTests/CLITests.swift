@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 import SplashFinishCore
@@ -144,4 +145,90 @@ final class CLITests: XCTestCase {
         XCTAssertNil(try servers()["splash-finish"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".pi/agent/extensions/splash-finish.ts").path))
     }
+
+    // MARK: - Codex questions
+
+    func testHookCodexSendsEveryQuestionAndTheCodexPathOverTheSocket() throws {
+        let codex = try FakeCodex(); defer { codex.remove() }
+        let sockets = URL(fileURLWithPath: "/tmp/sfc-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sockets) }
+        let codexHome = codex.folder.appendingPathComponent("codex-home").path
+        let environment = ["PATH": "/nonexistent:\(codex.folder.path)", "CODEX_HOME": codexHome,
+                           "HOME": codex.folder.path, "SPLASH_FINISH_QUESTION_DIR": sockets.path,
+                           "SPLASH_FINISH_HOME": codex.folder.appendingPathComponent("config").path]
+        let payload: [String: Any] = [
+            "session_id": "thread-1", "hook_event_name": "PostToolUse", "tool_name": "request_user_input_async",
+            "tool_use_id": "call_7", "cwd": "/tmp/demo", "transcript_path": "/tmp/t.jsonl",
+            "tool_input": ["questions": [["title": "Which database?", "options": ["Postgres", "SQLite"]],
+                                         ["title": "Name the service"],
+                                         ["title": "Deploy now?", "options": ["Yes", "No", "Later"]]]],
+            "tool_response": ["accepted": true]]
+        let input = try JSONSerialization.data(withJSONObject: payload)
+        let form = try XCTUnwrap(CLI.codexQuestionForm(input: input, environment: environment, source: nil))
+        XCTAssertEqual(form.codex?.codexPath, codex.path)
+        XCTAssertEqual(form.codex?.codexHome, codexHome)
+        XCTAssertNil(CLI.codexQuestionForm(input: input, environment: ["PATH": "/nonexistent"], source: nil)?.codex?.codexPath,
+                     "without codex on PATH the card is read-only")
+
+        // The fake app reads the form from the private socket and confirms it.
+        let received = LockedBox<[String: Any]>()
+        let delivered = CLI.deliverCodexQuestions(form, environment: environment) { id in
+            let path = sockets.appendingPathComponent(id + ".sock").path
+            Thread.detachNewThread {
+                guard let socket = UnixClient(path: path) else { return }
+                received.value = socket.readObject()
+                socket.write(#"{"type":"received"}"# + "\n")
+                socket.close()
+            }
+            return true
+        }
+        XCTAssertTrue(delivered)
+        let object = try XCTUnwrap(received.value)
+        let questions = try XCTUnwrap(object["questions"] as? [[String: Any]])
+        XCTAssertEqual(questions.map { $0["prompt"] as? String }, ["Which database?", "Name the service", "Deploy now?"])
+        XCTAssertEqual(questions.map { ($0["options"] as? [Any])?.count }, [2, 0, 3])
+        XCTAssertEqual(questions.map { $0["id"] as? String }, (0..<3).map { #"["request_user_input_async","call_7",\#($0)]"# })
+        let source = try XCTUnwrap(object["codex"] as? [String: Any])
+        XCTAssertEqual(source["codexPath"] as? String, codex.path)
+        XCTAssertEqual(source["session"] as? String, "thread-1")
+        XCTAssertEqual(source["item"] as? String, "call_7")
+        XCTAssertEqual(object["client"] as? String, "codex")
+        XCTAssertTrue(codex.calls.isEmpty, "the hook never runs codex")
+        // With a test socket folder and no fake app, nothing is opened and the delivery fails quickly.
+        XCTAssertFalse(CLI.deliverCodexQuestions(form, environment: environment))
+    }
+}
+
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock(); private var stored: Value?
+    var value: Value? {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
+/// The app's side of a question socket, for tests.
+final class UnixClient {
+    let fd: Int32
+    init?(path: String) {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8); $0[path.utf8.count] = 0 }
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard result == 0 else { Darwin.close(fd); return nil }
+    }
+    func readObject() -> [String: Any]? {
+        var buffer = Data(); var chunk = [UInt8](repeating: 0, count: 65536)
+        while buffer.firstIndex(of: 10) == nil {
+            let count = read(fd, &chunk, chunk.count)
+            guard count > 0 else { return nil }
+            buffer.append(contentsOf: chunk[0..<count])
+        }
+        return (try? JSONSerialization.jsonObject(with: buffer.prefix(upTo: buffer.firstIndex(of: 10)!))) as? [String: Any]
+    }
+    func write(_ text: String) { _ = text.utf8CString.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count - 1) } }
+    func close() { Darwin.close(fd) }
 }

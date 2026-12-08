@@ -59,7 +59,8 @@ import SplashFinishCore
     /// A restored inbox opens at launch the way a fresh event would, including Focus.
     var revealsAtLaunch: Bool { shouldReveal(!inbox.items.isEmpty && !isSnoozed) }
 
-    func receive(_ event: AgentEvent) {
+    func receive(_ incoming: AgentEvent) {
+        let event = closeCodexCards(for: incoming)
         do {
             let received = try inbox.receive(event)
             // Finish a snooze whose deadline passed before its timer ran, so a
@@ -84,6 +85,10 @@ import SplashFinishCore
         guard questionConnections[id] == nil, let connection = QuestionConnection(id: id, directory: questionDirectory) else { return }
         questionConnections[id] = connection
         connection.onQuestion = { [weak self] question in self?.present(question, id: id) }
+        connection.onDelivery = { [weak self] form in
+            self?.questionConnections.removeValue(forKey: id)
+            self?.presentCodex(form)
+        }
         connection.onResult = { [weak self] ok, error in
             guard let self else { return }
             self.submittingQuestions.remove(id)
@@ -119,12 +124,79 @@ import SplashFinishCore
         receive(Self.questionEvent(form, id: id))
     }
     func answerQuestion(id: String, value: QuestionResponse) {
+        if let form = questions[id], form.codex != nil { answerCodex(id: id, form: form, value: value); return }
         guard let connection = questionConnections[id], !submittingQuestions.contains(id) else { return }
         questionErrors[id] = nil; submittingQuestions.insert(id)
         if !connection.answer(value) {
             submittingQuestions.remove(id); questionErrors[id] = "Answer is too large or the connection is unavailable."
         }
     }
+    // MARK: - Codex questions
+
+    /// One card per question of a Codex `request_user_input_async` call.
+    func presentCodex(_ form: QuestionForm) {
+        for (id, card) in CodexQuestions.cards(from: form) where questions[id] == nil {
+            present(card, id: id)
+        }
+    }
+    /// Submit runs `codex queue` once. A failure keeps the card with the error; nothing retries.
+    private func answerCodex(id: String, form: QuestionForm, value: QuestionResponse) {
+        guard !submittingQuestions.contains(id), let codex = form.codex else { return }
+        guard let path = codex.codexPath else { questionErrors[id] = "Answer this question in Codex."; return }
+        guard let reply = CodexQuestions.reply(card: form, response: value) else {
+            questionErrors[id] = form.problem(with: value) ?? "Choose an option or write an answer."; return
+        }
+        questionErrors[id] = nil; submittingQuestions.insert(id)
+        let request = CodexQueue.request(codexPath: path, session: codex.session,
+                                         message: CodexQuestions.replyEnvelope([reply]), codexHome: codex.codexHome)
+        Task { [weak self] in
+            let outcome = await ChildProcess.run(request)
+            guard let self else { return }
+            self.submittingQuestions.remove(id)
+            guard self.questions[id] != nil else { return }
+            if let problem = CodexQueue.problem(outcome) {
+                self.questionErrors[id] = problem
+                self.logger.error("codex queue: \(problem, privacy: .public)")
+                self.onChange?(false)
+            } else {
+                self.closeQuestion(id: id)
+                // The last answered card also takes the session's question entry with it.
+                let key = AgentEvent(task: codex.session, agent: form.kind.displayName, status: .attention, title: "").key
+                if !self.questions.values.contains(where: { $0.codex?.session == codex.session }),
+                   self.inbox.items.contains(where: { $0.key == key && $0.phase == "question" }) {
+                    self.inbox.dismiss(key: key); self.selection.reconcile(keys: self.orderedKeys)
+                    self.persist(); self.onChange?(false)
+                }
+            }
+        }
+    }
+    /// Closes a card that has no connection (Codex questions).
+    private func closeQuestion(id: String) {
+        guard let form = questions.removeValue(forKey: id) else { return }
+        questionErrors.removeValue(forKey: id); submittingQuestions.remove(id)
+        inbox.dismiss(key: Self.questionEvent(form, id: id).key)
+        selection.reconcile(keys: orderedKeys)
+        persist(); scheduleWake(); onChange?(false)
+    }
+    /// A Codex prompt closes Codex cards of its session: a reply envelope only the cards it
+    /// answers, any other prompt (or the end of the session) all of them, as for the inbox entry.
+    private func closeCodexCards(for event: AgentEvent) -> AgentEvent {
+        guard event.status == .running, event.phase != "progress", Inbox.agentKey(event.agent) == "codex" else { return event }
+        let session = questions.filter { $0.value.codex?.session == event.task }
+        guard !session.isEmpty else {
+            var plain = event; if plain.phase == "question-reply" { plain.phase = nil; plain.questionReplies = nil }
+            return plain
+        }
+        let answered = Set(event.questionReplies ?? [])
+        for (id, form) in session where event.phase != "question-reply" || form.questions.contains(where: { answered.contains($0.id) }) {
+            closeQuestion(id: id)
+        }
+        // Once no card of the session is left, the session's question entry goes too.
+        guard event.phase == "question-reply", !questions.values.contains(where: { $0.codex?.session == event.task }) else { return event }
+        var plain = event; plain.phase = nil; plain.questionReplies = nil
+        return plain
+    }
+
     /// "Answer in pi", "Answer in terminal", "Answer in Codex" or "Skip": close the card and
     /// leave the question to the client, returning to where it was asked when that is known.
     func leaveQuestion(id: String) {
@@ -134,7 +206,7 @@ import SplashFinishCore
         // whether or not the way back to the terminal works (Rex Remote Control off, several
         // Rex clients, a failing or slow CLI).
         message = nil
-        questionConnections[id]?.end()
+        if questions[id]?.codex != nil { closeQuestion(id: id) } else { questionConnections[id]?.end() }
         guard let event, let source = event.source,
               source.rex != nil || source.orca != nil || client?.returnsToSource == true else { return }
         navigate(event, self) { _ in }

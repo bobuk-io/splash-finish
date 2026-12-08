@@ -100,6 +100,8 @@ public struct QuestionForm: Codable, Equatable, Sendable {
     public var rex: RexSource?
     /// Where the question came from, e.g. the terminal app, for "Answer in terminal".
     public var source: EventSource?
+    /// A Codex `request_user_input_async` question: where an answer goes through `codex queue`.
+    public var codex: CodexQuestionSource?
 
     public init(client: QuestionClient, capabilities: Capabilities? = nil, title: String? = nil, questions: [Item],
                 project: String, session: String? = nil, source: EventSource? = nil) {
@@ -130,6 +132,8 @@ public struct QuestionForm: Codable, Equatable, Sendable {
     public var allowsMultipleChoice: Bool { capabilities?.multiple ?? true }
     /// Note fields are a pi-agent-ask feature; other clients have nowhere to put them.
     public var showsNotes: Bool { kind == .pi && (capabilities?.notes ?? true) }
+    /// A Codex question without a `codex` path to answer through: shown, never submitted.
+    public var isReadOnly: Bool { kind == .codex && codex?.codexPath == nil }
     /// The source used for the inbox card and for returning to the client.
     public var eventSource: EventSource? {
         source ?? rex.map { EventSource(bundleID: RexSource.bundleID, rex: $0) }
@@ -144,13 +148,22 @@ public struct QuestionForm: Codable, Equatable, Sendable {
         for item in questions {
             guard !item.id.isEmpty, item.id.utf8.count <= 512, item.type == "single" || item.type == "multi",
                   item.type == "single" || allowsMultipleChoice,
-                  !item.options.isEmpty, item.options.count <= 30,
+                  // Codex questions may be free text only.
+                  !item.options.isEmpty || (kind == .codex && allowsCustomAnswer), item.options.count <= 30,
                   Set(item.options.map(\.value)).count == item.options.count,
                   item.options.allSatisfy({ !$0.value.isEmpty && $0.value.utf8.count <= 512 }) else {
                 throw EventError.invalid("Invalid question")
             }
         }
         if let clientName, clientName.utf8.count > 200 { throw EventError.invalid("Invalid client name") }
+        if let codex {
+            guard kind == .codex, !codex.session.isEmpty, codex.session.utf8.count <= 512, codex.item.utf8.count <= 512,
+                  codex.index.map({ $0 >= 0 }) ?? true,
+                  codex.codexPath.map({ $0.hasPrefix("/") && $0.utf8.count <= 1024 }) ?? true,
+                  codex.codexHome.map({ $0.hasPrefix("/") && $0.utf8.count <= 1024 }) ?? true else {
+                throw EventError.invalid("Invalid Codex question")
+            }
+        }
         if let orca { _ = try orca.validated() }
         if let rex { _ = try rex.validated() }
         if let url = source?.url, !AgentEvent.isSafeSourceURL(url) { throw EventError.invalid("Unsupported source URL scheme") }
