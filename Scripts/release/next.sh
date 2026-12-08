@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# Release the version that is on main, with one command and no arguments: the release command of
-# an app's Deploy. It never raises the version and never commits or pushes: a Release Ticket
-# raises it with Scripts/release/prepare.sh and the Merge train lands it on main.
-#   - no GitHub release of the version: build, sign, notarize and install it (Scripts/release.sh),
-#     then publish it (Scripts/publish.sh);
+# Release the version that is on main, with one command, no arguments and no environment: the
+# release command of an app's Deploy. It never raises the version and never commits or pushes:
+# a Release Ticket raises it with Scripts/release/prepare.sh and the Merge train lands it on main.
+# First it checks branch main, a clean tree, HEAD equal to origin/main and the release notes; then
+# the GitHub release of the version decides:
+#   - none: build, sign, notarize and install it (Scripts/release.sh), then publish it
+#     (Scripts/publish.sh). APP_IDENTITY and NOTARY_PROFILE are optional: signing_defaults
+#     (common.sh) takes the one Developer ID Application identity of the Keychain and `ting`;
 #   - published, but the Homebrew cask is stale: publish only the cask;
-#   - published, and the cask is current (or there is none): refuse, the version is out already;
+#   - published, and the cask is current (or there is none): print NOTHING_TO_RELEASE v<version>
+#     and exit 0, with no build, publish or site deploy;
 #   - a draft release: refuse.
-# Then, for an app with LANDING_SLUG, it runs RELEASE_SITE_DEPLOY (default `cm deploy landing`).
-# All checks run before the build. A failed run is started again with the same command.
+# After a build or a cask, for an app with LANDING_SLUG, it runs RELEASE_SITE_DEPLOY (default
+# `cm deploy landing`). All checks run before the build. A failed run is started again with the
+# same command.
 source "$(dirname "$0")/common.sh"
 
 if [[ $# -gt 0 ]]; then
   echo "Usage: Scripts/release_next.sh (it takes no arguments)" >&2
   exit 2
 fi
-[[ -n "${APP_IDENTITY:-}" ]] || die "Set APP_IDENTITY to a Developer ID Application signing identity."
-[[ -n "${NOTARY_PROFILE:-}" ]] || die "Set NOTARY_PROFILE to a saved notarytool Keychain profile."
 [[ -n "$GITHUB_REPO" ]] || die "release.env has no GITHUB_REPO: run Scripts/release.sh for a local signed build."
 need gh git curl jq
 
@@ -61,10 +64,17 @@ case "$RELEASE_STATE" in
   true) die "A draft release $TAG exists; publish or delete it first." ;;
   false)
     if [[ -z "$HOMEBREW_CASK" ]] || cask_is_current; then
-      die "$TAG уже выпущена; сначала влейте Тикет Release с prepare.sh"
+      echo "release_next: $TAG of $APP_NAME is published and its cask is current; a new version needs a Release Ticket (prepare.sh)."
+      echo "NOTHING_TO_RELEASE $TAG"
+      exit 0
     fi
     MODE=cask ;;
-  '') MODE=build; check_unpublished ;;
+  '')
+    MODE=build
+    check_unpublished
+    # Only a build signs: the identity and the notary profile, set or the defaults.
+    signing_defaults
+    signing_summary ;;
   *) die "Unexpected GitHub release state of $TAG: $RELEASE_STATE" ;;
 esac
 echo "release_next: mode $MODE, $APP_NAME $MARKETING_VERSION (build $BUILD_NUMBER)."

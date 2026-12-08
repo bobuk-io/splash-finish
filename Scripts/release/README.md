@@ -20,7 +20,7 @@ Never edit the copy in an app repository.
 | `Scripts/release/homebrew.sh [--publish]` | Print or publish the cask from `Scripts/homebrew_cask.rb`. |
 | `Scripts/package_app.sh [debug|release]` | Build and sign the app bundle (see Packaging). |
 | `Scripts/update_bobukkit.sh [--check] [ref]` | Copy BobukKit at `ref` (default `main`) from a fresh clone into the app, or only check the copies. |
-| `Scripts/release/doctor.sh` | Read-only readiness check: configuration, tools, identity, notary profile, Sparkle key, GitHub. |
+| `Scripts/release/doctor.sh` | Readiness check: configuration, tools, identity and notary profile (and where they come from), Sparkle tools and key, GitHub. Publishes nothing. |
 | `Scripts/release/test_kit.sh` | Offline tests of the kit with mocks. Safe to run any time. |
 
 `release_next.sh`, `release.sh` and `publish.sh` make a real release. Never run them to check
@@ -36,13 +36,15 @@ Nothing in the kit commits, pushes or touches a landing checkout.
    commit `version.env`, the Swift version file and the notes. When the release changes what
    the site says, the same Request has a Ticket in landing for the copy.
 2. **Merge train**: lands the Ticket on `main` and pushes it.
-3. **Deploy** («Выложить»): `Scripts/release_next.sh` with `APP_IDENTITY` and `NOTARY_PROFILE`
-   (check them first with `Scripts/release/doctor.sh`). It:
-   1. checks, before the build: no arguments; `APP_IDENTITY`, `NOTARY_PROFILE` and `GITHUB_REPO`;
-      branch `main`, a clean tree and, after `git fetch`, `HEAD` equal to `origin/main`;
-      `version.env` equal to `VERSION_SWIFT_FILE`; committed, non-empty notes; the version
-      greater than the latest GitHub release and (with Sparkle) the build number greater than
-      the published feeds;
+3. **Deploy** («Выложить»): `Scripts/release_next.sh`. It needs no environment: the signing
+   identity, the notary profile and the Sparkle tools have defaults (below);
+   `Scripts/release/doctor.sh` shows what a release would use. It:
+   1. checks, before the build: no arguments and `GITHUB_REPO`; branch `main`, a clean tree and,
+      after `git fetch`, `HEAD` equal to `origin/main`; `version.env` equal to
+      `VERSION_SWIFT_FILE`; committed, non-empty notes; then the GitHub release of the version
+      (table below); for a build, the version greater than the latest GitHub release, (with
+      Sparkle) the build number greater than the published feeds, and the signing identity and
+      notary profile;
    2. runs `Scripts/release.sh`: the full test suite runs in the background in
       `.build/release-tests` while the universal app builds, is checked and notarized; nothing
       is installed or published unless the tests pass;
@@ -62,11 +64,47 @@ same command; the state of the GitHub release decides what is left:
 | none | build and publish |
 | draft | refuses: publish or delete the draft first |
 | published, cask stale | publishes only the cask (`homebrew.sh --publish`), no build |
-| published, cask current or no cask | refuses: `v<version> уже выпущена; сначала влейте Тикет Release с prepare.sh` |
+| published, cask current or no cask | prints `NOTHING_TO_RELEASE v<version>` and exits 0: no build, publish or site deploy |
 
-When only the site step failed, run `cm deploy landing` again; `release_next.sh` refuses a
-version that is out. Without a local `dist/`, `homebrew.sh` takes the cask's sha256 from the digest of the archive in
+`NOTHING_TO_RELEASE` means the version on `main` is out already, with its cask: a Deploy of an
+app without a new Release Ticket succeeds and changes nothing. A new version needs a Release
+Ticket (`prepare.sh`). The checks of `main`, `origin/main` and the notes still run first, so a
+dirty or unlanded tree still fails. When only the site step failed, run `cm deploy landing`
+again; `release_next.sh` does not deploy the site for a version that is out. Without a local `dist/`, `homebrew.sh` takes the cask's sha256 from the digest of the archive in
 the published release.
+
+## Defaults: signing and Sparkle
+
+A release needs no environment. `APP_IDENTITY` and `NOTARY_PROFILE` from the environment or
+`release.env` always win; otherwise `signing_defaults` (`common.sh`, used by `release_next.sh`,
+`release.sh` and `doctor.sh`) takes:
+
+- `APP_IDENTITY`: the only `Developer ID Application` identity that
+  `security find-identity -v -p codesigning` lists. Lines with the same SHA-1 (one identity in
+  two keychains) count as one. With none or several it refuses with
+  `found N, set APP_IDENTITY` and lists the names (never the hashes).
+- `NOTARY_PROFILE`: `ting`, the notarytool Keychain profile of the team.
+
+Nothing secret is printed or stored. `doctor.sh` prints `APP_IDENTITY: <name> (from Keychain)` or
+`(set)`, and `NOTARY_PROFILE: <name> (default)` or `(set)`.
+
+For an app with `SPARKLE_ACCOUNT`, `sparkle_tools` (`common.sh`, used by `appcast.sh`,
+`release.sh` and `doctor.sh`) finds the tools of the pinned Sparkle 2.10.1, in this order:
+
+1. `SPARKLE_BIN`, when it is set;
+2. the cache `.build/sparkle-tools/bin`, when the first line of `.build/sparkle-tools/CHANGELOG`
+   is `# 2.10.1`;
+3. after `swift package resolve`, the SwiftPM artifact `.build/artifacts/sparkle/Sparkle/bin`,
+   when its `CHANGELOG` is 2.10.1;
+4. otherwise the official `Sparkle-2.10.1.tar.xz` of the GitHub release, downloaded into a
+   temporary directory, checked against the sha256 pinned in `common.sh` (the asset digest of
+   the release) and only then extracted into `.build/sparkle-tools`. A wrong sha256 refuses and
+   leaves nothing in `.build/sparkle-tools`.
+
+`doctor.sh` prints `Sparkle tools: <dir> (SPARKLE_BIN|cache|SwiftPM artifact|downloaded archive)`.
+Without `SPARKLE_ACCOUNT` nothing is resolved or downloaded. `swift package clean` removes the
+cache; the next release finds the tools again. Tests point the download elsewhere with
+`RELEASE_SPARKLE_URL` and `RELEASE_SPARKLE_SHA256`.
 
 ## release.env
 
@@ -86,6 +124,7 @@ two keys are required.
 | `LANDING_SLUG` | Page `bobuk.io/apps/<slug>/` and the site feed; empty skips the site deploy | none |
 | `RELEASE_SITE_DEPLOY` | The command that publishes the site after a release (environment or `release.env`); empty turns it off | `cm deploy landing` |
 | `SPARKLE_ACCOUNT`, `SPARKLE_PUBLIC_KEY` | Keychain account and public EdDSA key; empty means no Sparkle | none |
+| `APP_IDENTITY`, `NOTARY_PROFILE` | Signing identity and notarytool profile (environment or `release.env`) | see Defaults |
 | `HOMEBREW_CASK` | Cask name in `bobuk-io/homebrew-tap`; needs `Scripts/homebrew_cask.rb` | none |
 | `TEST_ARGS` | Extra `swift test` arguments | none |
 | `EXTRA_TESTS` | Other suites after `swift test`, run with `bash -c` | none |
