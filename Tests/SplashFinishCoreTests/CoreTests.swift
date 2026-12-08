@@ -156,6 +156,16 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(QuestionTask.id(fromTask: "question-abc"), "abc")
         XCTAssertNil(QuestionTask.id(fromTask: "other"))
     }
+    func testQuestionPlaceholdersOfEveryClientAreDiscarded() throws {
+        var inbox = Inbox()
+        for agent in ["pi", "Claude Code", "Codex", "LM Studio"] {
+            try inbox.receive(AgentEvent(task: QuestionTask.prefix + agent.filter(\.isLetter), agent: agent, status: .attention, title: "Question"))
+        }
+        try inbox.receive(AgentEvent(task: "session", agent: "Claude Code", status: .attention, title: "Permission needed"))
+        try inbox.receive(AgentEvent(task: "done", agent: "Codex", status: .done, title: "Finished"))
+        inbox.discardQuestionPlaceholders()
+        XCTAssertEqual(inbox.items.map(\.task), ["session", "done"])
+    }
     func testSnoozeDurationAndMorningDeadline() {
         var inbox = Inbox()
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -570,6 +580,87 @@ final class FilesAndInstallerTests: XCTestCase {
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
         XCTAssertEqual(calls.count, 4, "Only unset and 0 invoke each agent hook; 1 must skip the executable")
         XCTAssertTrue(guarded.inspect(inbox: Inbox()).filter { [.claude, .codex].contains($0.agent) }.allSatisfy { $0.state == .installed })
+    }
+    private func claudeSettings() throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: Data(contentsOf: home.appendingPathComponent(".claude/settings.json"))) as! [String: Any]
+    }
+    private func questionGroups() throws -> [[String: Any]] {
+        let groups = (try claudeSettings()["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]] ?? []
+        return groups.filter { (($0["hooks"] as? [[String: Any]]) ?? []).contains { ($0["command"] as? String)?.contains("hook claude AskUserQuestion --managed-splash-finish") == true } }
+    }
+    func testClaudeQuestionHookIsOptInKeptOnReinstallAndRemoved() throws {
+        let url = home.appendingPathComponent(".claude/settings.json")
+        let theirs: [String: Any] = ["matcher": "Bash", "hooks": [["type": "command", "command": "echo guard"]]]
+        let theirAsk: [String: Any] = ["matcher": "AskUserQuestion", "hooks": [["type": "command", "command": "echo mine"]]]
+        try SafeFile.write(JSONSerialization.data(withJSONObject: ["hooks": ["PreToolUse": [theirs, theirAsk]]]), to: url)
+        let original = try Data(contentsOf: url)
+
+        // A first install leaves questions off.
+        XCTAssertTrue(try installer.run(install: true, agents: [.claude]).joined().contains("--questions on"))
+        XCTAssertEqual(try questionGroups().count, 0)
+        XCTAssertEqual(installer.inspect(inbox: Inbox()).first { $0.agent == .claude }?.claudeQuestionsEnabled, false)
+
+        _ = try installer.run(install: true, agents: [.claude], claudeQuestions: true)
+        let groups = try questionGroups()
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0]["matcher"] as? String, "^AskUserQuestion$")
+        let handler = try XCTUnwrap((groups[0]["hooks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(handler["timeout"] as? Int, 3600)
+        XCTAssertEqual((groups[0]["hooks"] as? [[String: Any]])?.count, 1)
+        let preToolUse = (try claudeSettings()["hooks"] as! [String: Any])["PreToolUse"] as! [[String: Any]]
+        XCTAssertEqual(preToolUse.count, 3, "other people's PreToolUse hooks stay")
+        XCTAssertTrue((preToolUse as NSArray).contains(theirs as NSDictionary))
+        XCTAssertTrue((preToolUse as NSArray).contains(theirAsk as NSDictionary))
+        let status = try XCTUnwrap(installer.inspect(inbox: Inbox()).first { $0.agent == .claude })
+        XCTAssertEqual(status.state, .installed)
+        XCTAssertTrue(status.claudeQuestionsEnabled)
+        // The permission hooks are the same as without questions.
+        let permission = (try claudeSettings()["hooks"] as! [String: Any])["PermissionRequest"] as! [[String: Any]]
+        XCTAssertEqual(permission.count, 1)
+        XCTAssertNil(permission[0]["matcher"])
+
+        // A reinstall without the flag keeps the state, once, in both directions.
+        let enabled = try Data(contentsOf: url)
+        _ = try installer.run(install: true, agents: [.claude])
+        _ = try installer.run(install: true, agents: AgentKind.allCases)
+        XCTAssertEqual(try Data(contentsOf: url), enabled)
+        XCTAssertEqual(try questionGroups().count, 1)
+        _ = try installer.run(install: true, agents: [.claude], claudeQuestions: false)
+        XCTAssertEqual(try questionGroups().count, 0)
+        _ = try installer.run(install: true, agents: [.claude])
+        XCTAssertEqual(try questionGroups().count, 0)
+
+        _ = try installer.run(install: true, agents: [.claude], claudeQuestions: true)
+        _ = try installer.run(install: false, agents: [.claude])
+        XCTAssertEqual(try questionGroups().count, 0)
+        XCTAssertTrue(try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! NSDictionary)
+            .isEqual(to: JSONSerialization.jsonObject(with: original) as! [String: Any]), "uninstall restores other people's hooks")
+    }
+    func testClaudeQuestionHookRespectsConfigDirAndWorkerOptOut() throws {
+        let config = home.appendingPathComponent("custom-claude")
+        let executable = home.appendingPathComponent("question app")
+        let log = home.appendingPathComponent("question-calls.txt")
+        try SafeFile.write(Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_LOG\"\necho answered\n".utf8), to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let custom = IntegrationInstaller(home: home, environment: ["CLAUDE_CONFIG_DIR": config.path],
+                                          executable: executable.path, resources: resources)
+        _ = try custom.run(install: true, agents: [.claude], claudeQuestions: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/settings.json").path))
+        let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: config.appendingPathComponent("settings.json"))) as! [String: Any]
+        let group = ((settings["hooks"] as! [String: Any])["PreToolUse"] as! [[String: Any]])[0]
+        let command = (group["hooks"] as! [[String: Any]])[0]["command"] as! String
+        for (disabled, expected) in [("1", "{}"), ("0", "answered")] {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", command]
+            process.environment = ["HOOK_TEST_LOG": log.path, "SPLASH_FINISH_DISABLED": disabled]
+            process.standardOutput = output
+            try process.run(); process.waitUntilExit()
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), expected + "\n")
+        }
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "hook claude AskUserQuestion --managed-splash-finish\n")
+        XCTAssertTrue(custom.claudeQuestionsInstalled())
+        XCTAssertFalse(installer.claudeQuestionsInstalled(), "the default folder was not touched")
     }
     func testPiAgentAskDetectionAndRecommendations() throws {
         XCTAssertFalse(installer.piAgentAskDetected())

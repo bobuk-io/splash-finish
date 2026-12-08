@@ -9,6 +9,7 @@ import SwiftUI
     @State private var statuses: [IntegrationStatus] = []
     @State private var message: String?
     @State private var richPi = false
+    @State private var claudeQuestions = false
 
     private func refresh() {
         do { statuses = try CLI.integrationInstaller().inspect(inbox: model.inbox) }
@@ -16,7 +17,8 @@ import SwiftUI
     }
     private func install(_ agent: AgentKind) {
         do {
-            let result = try CLI.integrationInstaller().run(install: true, agents: [agent], richQuestions: agent == .pi ? richPi : nil)
+            let result = try CLI.integrationInstaller().run(install: true, agents: [agent], richQuestions: agent == .pi ? richPi : nil,
+                                                             claudeQuestions: agent == .claude ? claudeQuestions : nil)
             message = result.joined(separator: "\n")
             refresh()
         } catch { message = error.localizedDescription }
@@ -29,6 +31,12 @@ import SwiftUI
         guard let pi = statuses.first(where: { $0.agent == .pi }), pi.state != .notInstalled,
               pi.richQuestionsEnabled != value else { return }
         install(.pi)
+    }
+    /// Same rule as the pi toggle: immediate for an installed integration, a preselection before.
+    private func applyClaudeQuestionsToggle(_ value: Bool) {
+        guard let claude = statuses.first(where: { $0.agent == .claude }), claude.state != .notInstalled,
+              claude.claudeQuestionsEnabled != value else { return }
+        install(.claude)
     }
     private func displayName(_ agent: AgentKind) -> String {
         switch agent {
@@ -56,6 +64,16 @@ import SwiftUI
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
+    private func claudeDetails(_ status: IntegrationStatus, tokens: ThemeTokens) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Answer Claude Code questions here", isOn: $claudeQuestions).toggleStyle(.checkbox)
+            Text(status.claudeQuestionsEnabled
+                 ? "AskUserQuestion is answered in Splash Finish. Changes apply right away; restart Claude Code to load them."
+                 : "Off: Claude Code asks in the terminal. Only AskUserQuestion is affected.")
+                .font(.caption).foregroundStyle(tokens.mutedColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
     private func lastEventText(_ status: IntegrationStatus) -> Text {
         guard let date = status.lastEvent else { return Text("No event recorded yet") }
         return Text("Last event: \(date.formatted(date: .abbreviated, time: .shortened))")
@@ -74,6 +92,7 @@ import SwiftUI
                 Text(status.detail).font(.caption).foregroundStyle(tokens.mutedColor)
                     .fixedSize(horizontal: false, vertical: true)
                 if status.agent == .pi { piDetails(status, tokens: tokens) }
+                if status.agent == .claude { claudeDetails(status, tokens: tokens) }
                 lastEventText(status).font(.caption).foregroundStyle(tokens.mutedColor)
             }
             Spacer(minLength: 8)
@@ -100,6 +119,7 @@ import SwiftUI
         if let pi = statuses.first(where: { $0.agent == .pi }) {
             richPi = pi.richQuestionsEnabled || (pi.state == .notInstalled && pi.piAskDetected)
         }
+        claudeQuestions = statuses.first { $0.agent == .claude }?.claudeQuestionsEnabled ?? false
     }
     var body: some View {
         let tokens = theme.tokens
@@ -121,5 +141,6 @@ import SwiftUI
         .onAppear { loadInitialState() }
         // The checkbox applies immediately; Reinstall is not required for it.
         .onChange(of: richPi) { _, value in applyRichToggle(value) }
+        .onChange(of: claudeQuestions) { _, value in applyClaudeQuestionsToggle(value) }
     }
 }

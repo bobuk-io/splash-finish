@@ -6,43 +6,21 @@ import Network
 import Darwin
 import SplashFinishCore
 
-struct PiQuestion: Decodable {
-    struct Option: Decodable, Identifiable {
-        var id: String { value }
-        let value: String
-        let label: String
-        let description: String?
-        let recommended: Bool?
-    }
-    struct Item: Decodable, Identifiable {
-        let id: String
-        let label: String
-        let prompt: String
-        let context: String?
-        let type: String
-        let options: [Option]
-    }
-    let title: String?
-    let questions: [Item]
-    let project: String
-    let session: String?
-    let orca: OrcaSource?
-    let rex: RexSource?
-}
-
+/// The shared form lives in SplashFinishCore (`QuestionForm`); this file holds the
+/// app's end of the question socket and the card that shows the form.
 @MainActor final class QuestionConnection: Identifiable {
     let id: String
     private let connection: NWConnection
     private var buffer = Data()
     private var ended = false
     private var receivedForm = false
-    var onQuestion: ((PiQuestion) -> Void)?
+    var onQuestion: ((QuestionForm) -> Void)?
     var onResult: ((Bool, String?) -> Void)?
     var onEnd: (() -> Void)?
 
     init?(id: String) {
         guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-        let directory = "/tmp/sf-\(getuid())"
+        let directory = QuestionTransport.defaultDirectory.path
         let socket = "\(directory)/\(id).sock"
         var dirInfo = stat(), socketInfo = stat()
         guard lstat(directory, &dirInfo) == 0, dirInfo.st_mode & S_IFMT == S_IFDIR,
@@ -74,11 +52,8 @@ struct PiQuestion: Decodable {
                     let line = Data(self.buffer.prefix(upTo: newline))
                     self.buffer.removeSubrange(...newline)
                     if !self.receivedForm {
-                        guard let form = try? JSONDecoder().decode(PiQuestion.self, from: line),
-                              !form.questions.isEmpty, form.questions.count <= 20,
-                              form.questions.allSatisfy({ !$0.id.isEmpty && !$0.options.isEmpty && $0.options.count <= 30 }) else { self.end(); return }
-                        if let orca = form.orca, (try? orca.validated()) == nil { self.end(); return }
-                        if let rex = form.rex, (try? rex.validated()) == nil { self.end(); return }
+                        guard let decoded = try? JSONDecoder().decode(QuestionForm.self, from: line),
+                              let form = try? decoded.validated() else { self.end(); return }
                         self.receivedForm = true; self.onQuestion?(form)
                     } else if let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let type = object["type"] as? String {
                         if type == "result", let ok = object["ok"] as? Bool { self.onResult?(ok, object["message"] as? String) }
@@ -89,8 +64,8 @@ struct PiQuestion: Decodable {
             }
         }
     }
-    @discardableResult func answer(_ value: [String: Any]) -> Bool {
-        guard !ended, let data = try? JSONSerialization.data(withJSONObject: value), data.count <= 131072 else { return false }
+    @discardableResult func answer(_ value: QuestionResponse) -> Bool {
+        guard !ended, let data = try? JSONEncoder().encode(value), data.count <= QuestionForm.maxBytes else { return false }
         connection.send(content: data + Data([10]), completion: .contentProcessed { [weak self] error in
             MainActor.assumeIsolated { if error != nil { self?.end() } }
         })
@@ -102,7 +77,7 @@ struct PiQuestion: Decodable {
     }
 }
 
-private struct AnswerDraft {
+struct AnswerDraft {
     var values = Set<String>()
     var customText = ""
     var note = ""
@@ -110,8 +85,9 @@ private struct AnswerDraft {
     var hasAnswer: Bool { !values.isEmpty || !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
-private struct PiQuestionItemView: View {
-    let question: PiQuestion.Item
+private struct QuestionItemView: View {
+    let question: QuestionForm.Item
+    let form: QuestionForm
     let tokens: ThemeTokens
     @Binding var draft: AnswerDraft
     var body: some View {
@@ -141,23 +117,28 @@ private struct PiQuestionItemView: View {
                     // ⌘1…⌘9 select options without stealing plain digits from text fields.
                     .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
                     .help(index < 9 ? "\(option.label) (⌘\(index + 1))" : option.label)
-                if isSelected {
+                if isSelected && form.showsNotes {
                     TextField("Option note (optional)", text: Binding(get: { draft.optionNotes[option.value] ?? "" }, set: { draft.optionNotes[option.value] = $0 }))
                         .textFieldStyle(.roundedBorder).padding(.leading, 20)
                 }
             }
-            TextField("Your own answer (optional)", text: $draft.customText)
-                .textFieldStyle(.roundedBorder)
-                .onChange(of: draft.customText) { _, value in if question.type == "single" && !value.isEmpty { draft.values.removeAll() } }
-            TextField("Question note (optional)", text: $draft.note).textFieldStyle(.roundedBorder)
+            if form.allowsCustomAnswer {
+                TextField("Your own answer (optional)", text: $draft.customText)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: draft.customText) { _, value in if question.type == "single" && !value.isEmpty { draft.values.removeAll() } }
+            }
+            if form.showsNotes {
+                TextField("Question note (optional)", text: $draft.note).textFieldStyle(.roundedBorder)
+            }
         }
     }
 }
 
-struct PiQuestionView: View {
-    let question: PiQuestion
-    let submit: ([String: Any]) -> Void
-    let usePi: () -> Void
+/// One card for every client: pi, Claude Code, Codex and MCP clients.
+struct QuestionView: View {
+    let question: QuestionForm
+    let submit: (QuestionResponse) -> Void
+    let leave: () -> Void
     let submitting: Bool
     let error: String?
     var tokens: ThemeTokens = ThemeTokens(colors: ThemePreset.amber.colors(dark: true))
@@ -167,42 +148,50 @@ struct PiQuestionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("PI / \(question.project.uppercased())").font(.system(size: 10, weight: .semibold, design: .monospaced))
+                Text(question.header).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("PI-AGENT-ASK").font(.system(size: 9, design: .monospaced)).foregroundStyle(tokens.mutedColor)
+                Text(question.kind.via.uppercased()).font(.system(size: 9, design: .monospaced)).foregroundStyle(tokens.mutedColor)
             }
             if let title = question.title, !title.isEmpty { Text(title).font(.headline) }
             ForEach(question.questions) { item in
-                PiQuestionItemView(question: item, tokens: tokens, draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
+                QuestionItemView(question: item, form: question, tokens: tokens, draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
                 if item.id != question.questions.last?.id { Rectangle().fill(tokens.strokeColor).frame(height: 1) }
             }
             if let error { Text(error).font(.caption).foregroundStyle(tokens.dangerColor) }
             HStack {
-                Button("Answer in pi", action: usePi)
+                Button(question.kind.leaveLabel, action: leave)
                     .buttonStyle(QuietButtonStyle(palette: palette, height: 28))
-                    .help("Close this card and continue in the original pi dialog")
+                    .help(question.kind.leaveHelp)
                 Spacer()
                 Button(submitting ? "Submitting…" : "Submit") {
-                    var answers = [String: [String: Any]]()
-                    for item in question.questions {
-                        let draft = drafts[item.id] ?? AnswerDraft()
-                        var answer: [String: Any] = ["values": item.options.map(\.value).filter { draft.values.contains($0) }]
-                        let text = draft.customText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !text.isEmpty { answer["customText"] = text }
-                        if !note.isEmpty { answer["note"] = note }
-                        let notes = draft.optionNotes.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                        if !notes.isEmpty { answer["optionNotes"] = notes }
-                        answers[item.id] = answer
-                    }
-                    submit(["kind": "answer", "answers": answers])
+                    submit(Self.response(for: question, drafts: drafts))
                 }.buttonStyle(QuietButtonStyle(palette: palette, prominent: true, height: 28))
                     .disabled(!canSubmit || submitting)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .help("Submit the answers to pi (⌘⏎)")
+                    .help("Submit the answers to \(question.kind.displayName) (⌘⏎)")
             }
         }.padding(12)
             .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
+    }
+}
+
+extension QuestionView {
+    /// Values keep the option order. Notes are sent only to clients that show them.
+    static func response(for form: QuestionForm, drafts: [String: AnswerDraft]) -> QuestionResponse {
+        var answers = [String: QuestionResponse.Answer]()
+        for item in form.questions {
+            let draft = drafts[item.id] ?? AnswerDraft()
+            let text = draft.customText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            let notes = draft.optionNotes.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            answers[item.id] = QuestionResponse.Answer(
+                values: item.options.map(\.value).filter { draft.values.contains($0) },
+                customText: form.allowsCustomAnswer && !text.isEmpty ? text : nil,
+                note: form.showsNotes && !note.isEmpty ? note : nil,
+                optionNotes: form.showsNotes && !notes.isEmpty ? notes : nil)
+        }
+        return QuestionResponse(answers: answers)
     }
 }

@@ -25,6 +25,14 @@ public struct IntegrationStatus: Identifiable, Sendable {
     public var lastEvent: Date?
     public var richQuestionsEnabled: Bool = false
     public var piAskDetected: Bool = false
+    /// Claude Code's AskUserQuestion is answered in Splash Finish.
+    public var claudeQuestionsEnabled: Bool = false
+    public init(agent: AgentKind, state: IntegrationState, detail: String, lastEvent: Date? = nil,
+                richQuestionsEnabled: Bool = false, piAskDetected: Bool = false, claudeQuestionsEnabled: Bool = false) {
+        self.agent = agent; self.state = state; self.detail = detail; self.lastEvent = lastEvent
+        self.richQuestionsEnabled = richQuestionsEnabled; self.piAskDetected = piAskDetected
+        self.claudeQuestionsEnabled = claudeQuestionsEnabled
+    }
 }
 
 public struct IntegrationInstaller {
@@ -133,6 +141,26 @@ public struct IntegrationInstaller {
     private func hookCommand(_ agent: AgentKind) -> String {
         "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(quote(executable)) hook \(agent.rawValue) \(marker); fi"
     }
+    /// The opt-in PreToolUse hook. It runs only for AskUserQuestion and prints `{}`
+    /// (no decision) whenever it does not answer, including for opted-out workers.
+    private func questionHookCommand() -> String {
+        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(quote(executable)) hook claude \(ClaudeQuestionHook.toolName) \(marker); else printf '%s\\n' '{}'; fi"
+    }
+    static let questionMatcher = "^AskUserQuestion$"
+    static let questionTimeout = 3600
+    private func questionGroup() -> [String: Any] {
+        ["matcher": Self.questionMatcher,
+         "hooks": [["type": "command", "command": questionHookCommand(), "timeout": Self.questionTimeout]]]
+    }
+    private func isQuestionHandler(_ hook: [String: Any]) -> Bool {
+        owned(hook) && (hook["command"] as? String)?.contains(" hook claude \(ClaudeQuestionHook.toolName) ") == true
+    }
+    /// True when the managed AskUserQuestion group is in Claude Code's settings.
+    public func claudeQuestionsInstalled() -> Bool {
+        guard let root = try? root(.claude), let config = try? readObject(configuration(.claude, root: root)),
+              let groups = (config["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]] else { return false }
+        return groups.contains { ($0["hooks"] as? [[String: Any]])?.contains(where: isQuestionHandler) == true }
+    }
     private func owned(_ hook: [String: Any]) -> Bool {
         guard let command = hook["command"] as? String else { return false }
         return command.contains(" hook ") && command.contains(" " + marker)
@@ -149,7 +177,7 @@ public struct IntegrationInstaller {
         }
         return value
     }
-    private func patch(_ agent: AgentKind, root: URL, install: Bool, dryRun: Bool = false) throws {
+    private func patch(_ agent: AgentKind, root: URL, install: Bool, claudeQuestions: Bool = false, dryRun: Bool = false) throws {
         let url = configuration(agent, root: root)
         if !install && !FileManager.default.fileExists(atPath: url.path) { return }
         let before = try? Data(contentsOf: url)
@@ -184,6 +212,10 @@ public struct IntegrationInstaller {
                 if event == "Notification" { group["matcher"] = "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input" }
                 var groups = hooks[event] as? [[String: Any]] ?? []
                 groups.append(group); hooks[event] = groups
+            }
+            if agent == .claude && claudeQuestions {
+                var groups = hooks["PreToolUse"] as? [[String: Any]] ?? []
+                groups.append(questionGroup()); hooks["PreToolUse"] = groups
             }
         }
         if hooks.isEmpty { config.removeValue(forKey: "hooks") } else { config["hooks"] = hooks }
@@ -370,6 +402,15 @@ public struct IntegrationInstaller {
                 guard let handlers = group["hooks"] as? [[String: Any]] else { throw EventError.invalid("Invalid hook handlers") }
                 let ours = handlers.filter(owned)
                 count += ours.count
+                if agent == .claude && eventName == "PreToolUse" {
+                    // Only the opt-in question group belongs here.
+                    let expected = questionGroup()
+                    if ours.contains(where: { ($0["command"] as? String) != questionHookCommand() || ($0["timeout"] as? Int) != Self.questionTimeout })
+                        || (!ours.isEmpty && group["matcher"] as? String != expected["matcher"] as? String) {
+                        current = false
+                    }
+                    continue
+                }
                 if !ours.isEmpty { found.insert(eventName) }
                 if ours.contains(where: { ($0["command"] as? String) != hookCommand(agent) }) {
                     current = false
@@ -398,14 +439,15 @@ public struct IntegrationInstaller {
                 : "Install the integration to receive events."
             return IntegrationStatus(agent: agent, state: .notInstalled, detail: detail, lastEvent: lastEvent, piAskDetected: piAsk)
         }
+        let questions = agent == .claude && claudeQuestionsInstalled()
         let richFile = try agent == .pi ? richPiFile() : nil
         let richEnabled = richFile.map { FileManager.default.fileExists(atPath: $0.0.path) } == true
         if !hooks.present || existing.count != files.count {
-            return IntegrationStatus(agent: agent, state: .incomplete, detail: "Some managed files or hooks are missing. Reinstall to repair.", lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk)
+            return IntegrationStatus(agent: agent, state: .incomplete, detail: "Some managed files or hooks are missing. Reinstall to repair.", lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk, claudeQuestionsEnabled: questions)
         }
         let filesCurrent = files.allSatisfy { (try? Data(contentsOf: $0.0)) == $0.1 }
         if !filesCurrent || !hooks.current {
-            return IntegrationStatus(agent: agent, state: .updateAvailable, detail: "Managed files differ from this app. Reinstall to update.", lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk)
+            return IntegrationStatus(agent: agent, state: .updateAvailable, detail: "Managed files differ from this app. Reinstall to update.", lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk, claudeQuestionsEnabled: questions)
         }
         if let richFile, FileManager.default.fileExists(atPath: richFile.0.path) {
             try checkOwnership(richFile.0, agent: agent)
@@ -418,9 +460,11 @@ public struct IntegrationInstaller {
             agent == .agy ? "Installed as plugin. Start a new agy or Antigravity session to load." :
             agent == .omp ? "Installed. Start a new OMP session to load the extension." :
             agent == .copilot ? "Installed. Restart Copilot CLI to load hooks. Hooks can be disabled in Copilot settings." : "Installed. Restart Claude Code to load hooks."
-        return IntegrationStatus(agent: agent, state: .installed, detail: detail, lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk)
+        return IntegrationStatus(agent: agent, state: .installed, detail: detail, lastEvent: lastEvent, richQuestionsEnabled: richEnabled, piAskDetected: piAsk, claudeQuestionsEnabled: questions)
     }
-    public func run(install: Bool, agents: [AgentKind], richQuestions: Bool? = nil) throws -> [String] {
+    /// `claudeQuestions` turns the AskUserQuestion hook on or off; nil keeps its current state
+    /// (off on a first install).
+    public func run(install: Bool, agents: [AgentKind], richQuestions: Bool? = nil, claudeQuestions: Bool? = nil) throws -> [String] {
         let destinations = try agents.map { ($0, try root($0)) }
         if let pi = destinations.first(where: { $0.0 == .pi })?.1,
            let omp = destinations.first(where: { $0.0 == .omp })?.1,
@@ -433,6 +477,7 @@ public struct IntegrationInstaller {
             // Preserve explicitly enabled project-local integrations on CLI reinstall.
             let existingRich = try agents.contains(.pi) && FileManager.default.fileExists(atPath: richPiFile().0.path)
             let enableRich = agents.contains(.pi) && (richQuestions ?? (piAgentAskDetected() || existingRich))
+            let enableClaudeQuestions = agents.contains(.claude) && (claudeQuestions ?? claudeQuestionsInstalled())
             // Validate all destinations before editing the first agent.
             let planned = try destinations.map { agent, root -> (AgentKind, URL, [(URL, Data)]) in
                 var files = try managedFiles(agent, root: root)
@@ -443,7 +488,7 @@ public struct IntegrationInstaller {
                     if enableRich || !install { files.append(optional) }
                 }
                 for (url, _) in files { try checkOwnership(url, agent: agent) }
-                if agent.patchesHooks { try patch(agent, root: root, install: install, dryRun: true) }
+                if agent.patchesHooks { try patch(agent, root: root, install: install, claudeQuestions: enableClaudeQuestions, dryRun: true) }
                 return (agent, root, files)
             }
             var messages = [String]()
@@ -454,7 +499,7 @@ public struct IntegrationInstaller {
                         if FileManager.default.fileExists(atPath: optional.path) { try FileManager.default.removeItem(at: optional) }
                     }
                     for (url, data) in files { try SafeFile.write(data, to: url) }
-                    if agent.patchesHooks { try patch(agent, root: root, install: true) }
+                    if agent.patchesHooks { try patch(agent, root: root, install: true, claudeQuestions: enableClaudeQuestions) }
                 } else {
                     if agent.patchesHooks { try patch(agent, root: root, install: false) }
                     for (url, _) in files where FileManager.default.fileExists(atPath: url.path) {
@@ -476,6 +521,11 @@ public struct IntegrationInstaller {
                 }
                 let kind = (agent == .pi || agent == .omp) ? "skill and extension" : agent == .agy ? "plugin (skill and hooks)" : "skill and hooks"
                 messages.append("\(install ? "Installed" : "Removed") \(agent.rawValue) \(kind)")
+            }
+            if install && agents.contains(.claude) {
+                messages.append(enableClaudeQuestions
+                    ? "Claude Code: AskUserQuestion is answered in Splash Finish. Restart Claude Code to load the hook."
+                    : "Claude Code: questions stay in the terminal. Turn on with: install-skills --agent claude --questions on")
             }
             if install && agents.contains(.codex) { messages.append("Codex: review and trust the new hooks using /hooks. No security settings were changed.") }
             if install && agents.contains(.copilot) { messages.append("Copilot CLI: restart existing sessions to load hooks and skills.") }

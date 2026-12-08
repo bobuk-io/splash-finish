@@ -168,9 +168,9 @@ struct InboxList<Content: View>: View {
             VStack(spacing: 10) {
                 ForEach(items, id: \.key) { event in
                     if let id = model.questionID(for: event), let question = model.questions[id] {
-                        PiQuestionView(question: question, submit: { model.answerQuestion(id: id, value: $0) },
-                                       usePi: { model.usePi(id: id) }, submitting: model.submittingQuestions.contains(id),
-                                       error: model.questionErrors[id], tokens: tokens, palette: palette).id(event.key)
+                        QuestionView(question: question, submit: { model.answerQuestion(id: id, value: $0) },
+                                     leave: { model.leaveQuestion(id: id) }, submitting: model.submittingQuestions.contains(id),
+                                     error: model.questionErrors[id], tokens: tokens, palette: palette).id(event.key)
                     } else {
                         NotificationRow(event: event, onOpen: { onOpen(event) }, onDismiss: { model.dismiss(event) },
                                         selected: model.selectedKey == event.key, tokens: tokens, palette: palette).id(event.key)
