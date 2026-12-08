@@ -109,18 +109,20 @@ import SwiftUI
         HStack {
             Text("Codex hook trust cannot be checked automatically.").font(.caption).foregroundStyle(tokens.mutedColor)
             Spacer()
-            Button("Refresh", action: refresh)
+            Button("Refresh", action: refreshAndSyncCheckboxes)
                 .buttonStyle(QuietButtonStyle(palette: palette, height: 28))
                 .keyboardShortcut("r", modifiers: .command)
         }
     }
-    private func loadInitialState() {
+    /// Reloads statuses and sets the checkboxes from them. The toggle handlers then see
+    /// no difference from the installed state and install nothing.
+    private func refreshAndSyncCheckboxes() {
         refresh()
-        if let pi = statuses.first(where: { $0.agent == .pi }) {
-            richPi = pi.richQuestionsEnabled || (pi.state == .notInstalled && pi.piAskDetected)
-        }
-        claudeQuestions = statuses.first { $0.agent == .claude }?.claudeQuestionsEnabled ?? false
+        let checkboxes = IntegrationQuestionCheckboxes(statuses: statuses)
+        richPi = checkboxes.richPi
+        claudeQuestions = checkboxes.claudeQuestions
     }
+    private func loadInitialState() { refreshAndSyncCheckboxes() }
     var body: some View {
         let tokens = theme.tokens
         let palette = theme.pickerPalette

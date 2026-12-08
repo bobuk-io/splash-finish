@@ -35,6 +35,24 @@ public struct IntegrationStatus: Identifiable, Sendable {
     }
 }
 
+/// The question checkboxes of the Integrations window, read from the installed state.
+/// pi preselects rich questions before the first install when pi-agent-ask is detected.
+public struct IntegrationQuestionCheckboxes: Equatable, Sendable {
+    public var claudeQuestions: Bool
+    public var richPi: Bool
+    public init(claudeQuestions: Bool, richPi: Bool) {
+        self.claudeQuestions = claudeQuestions; self.richPi = richPi
+    }
+    public init(statuses: [IntegrationStatus]) {
+        claudeQuestions = statuses.first { $0.agent == .claude }?.claudeQuestionsEnabled ?? false
+        if let pi = statuses.first(where: { $0.agent == .pi }) {
+            richPi = pi.richQuestionsEnabled || (pi.state == .notInstalled && pi.piAskDetected)
+        } else {
+            richPi = false
+        }
+    }
+}
+
 public struct IntegrationInstaller {
     public let home: URL
     public let environment: [String: String]
