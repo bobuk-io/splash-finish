@@ -114,9 +114,9 @@ public struct Inbox: Codable, Equatable, Sendable {
         items.removeAll { !keep.contains($0.key) }
         cancelShortSnoozeIfEmpty()
     }
-    /// Question placeholders are tied to ephemeral sockets and are stale after a restart.
+    /// Question placeholders of every client are tied to ephemeral sockets and are stale after a restart.
     public mutating func discardQuestionPlaceholders() {
-        items.removeAll { $0.agent.lowercased() == "pi" && $0.status == .attention && $0.task.hasPrefix(QuestionTask.prefix) }
+        items.removeAll { $0.status == .attention && $0.task.hasPrefix(QuestionTask.prefix) }
         cancelShortSnoozeIfEmpty()
     }
     public mutating func snooze(now: Date = Date()) {

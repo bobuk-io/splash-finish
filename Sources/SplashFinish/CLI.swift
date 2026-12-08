@@ -35,13 +35,18 @@ import SplashFinishCore
 
     install-skills / uninstall-skills options:
       --agent all|claude|codex|copilot|agy|pi|omp   Default: all
+      --questions on|off           install-skills only: answer Claude Code's AskUserQuestion
+                                   in Splash Finish. Off on a first install; a reinstall
+                                   without it keeps the current state.
 
     Examples:
       splash-finish install-skills
       splash-finish notify --agent Codex --task auth --title 'Authentication fixed'
+      splash-finish install-skills --agent claude --questions on
       splash-finish uninstall-skills --agent pi
 
-    Hooks are observers, not permission gates. Codex hooks require trust via /hooks.
+    Hooks are observers, not permission gates. The optional Claude Code question hook
+    runs only for AskUserQuestion. Codex hooks require trust via /hooks.
     """
 
     struct Options {
@@ -89,8 +94,79 @@ import SplashFinishCore
         guard let inbox = try? StateFile(url: AppPaths.splashFinish().state).load() else { return false }
         return inbox.items.contains { $0.key == key }
     }
+    enum HookRoute: Equatable { case claudeQuestion, events }
+    /// `hook claude AskUserQuestion …` is the opt-in question hook; every other hook observes events.
+    static func hookRoute(_ args: [String]) -> HookRoute {
+        args.count >= 3 && args[0] == "hook" && args[1] == "claude" && args[2] == ClaudeQuestionHook.toolName
+            ? .claudeQuestion : .events
+    }
+    /// Prints exactly one JSON line: an answer with `allow`, or `{}` so Claude Code asks as usual.
+    static func runClaudeQuestionHook(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int32 {
+        guard environment["SPLASH_FINISH_DISABLED"] != "1" else { print(ClaudeQuestionHook.passThrough); return 0 }
+        var input = Data()
+        while let chunk = try? FileHandle.standardInput.read(upToCount: 16384), !chunk.isEmpty {
+            input.append(chunk)
+            if input.count > 1_048_576 { print(ClaudeQuestionHook.passThrough); return 0 }
+        }
+        // Only the random id travels in the link; the form goes over the private socket.
+        let transport = QuestionTransport { id in
+            guard let url = URL(string: "\(DeepLink.scheme)://question?id=\(id)") else { return false }
+            return (try? send(url)) != nil
+        }
+        let watchers = transport.stopWhenCallerEnds()
+        let hook = ClaudeQuestionHook(environment: environment, transport: transport,
+                                      source: SourceNavigator.capture(environment: environment))
+        let output = withExtendedLifetime(watchers) { hook.run(input: input) }
+        print(output)
+        return 0
+    }
+    struct SkillsRequest: Equatable {
+        var install: Bool
+        var agents: [AgentKind]
+        var claudeQuestions: Bool?
+    }
+    static func skillsRequest(_ args: [String]) throws -> SkillsRequest {
+        guard let command = args.first, ["install-skills", "uninstall-skills"].contains(command) else {
+            throw EventError.invalid("Expected install-skills or uninstall-skills")
+        }
+        let install = command == "install-skills"
+        let options = try Options(args.dropFirst(), allowed: install ? ["--agent", "--questions"] : ["--agent"])
+        let selection = options["agent"] ?? "all"
+        let agents: [AgentKind]
+        if selection == "all" { agents = AgentKind.allCases }
+        else if selection == "antigravity" { agents = [.agy] }
+        else if let agent = AgentKind(rawValue: selection) { agents = [agent] }
+        else { throw EventError.invalid("Agent must be all, claude, codex, copilot, agy, pi or omp") }
+        var questions: Bool?
+        if let value = options["questions"] {
+            guard value == "on" || value == "off" else { throw EventError.invalid("--questions must be on or off") }
+            guard agents.contains(.claude) else { throw EventError.invalid("--questions needs --agent claude") }
+            questions = value == "on"
+        }
+        return SkillsRequest(install: install, agents: agents, claudeQuestions: questions)
+    }
+    static func doctorLines(_ statuses: [IntegrationStatus]) -> [String] {
+        let formatter = ISO8601DateFormatter()
+        var lines = [String]()
+        for item in statuses {
+            lines.append("\(item.agent.rawValue): \(item.state.rawValue)")
+            lines.append("  \(item.detail)")
+            if item.agent == .claude {
+                lines.append(item.claudeQuestionsEnabled
+                    ? "  Questions: on. AskUserQuestion is answered in Splash Finish."
+                    : "  Questions: off. Claude Code asks in the terminal; turn on with: install-skills --agent claude --questions on")
+            }
+            if item.agent == .pi {
+                lines.append(item.piAskDetected ? "  pi-agent-ask detected; run install-skills to enable rich questions." : "  pi-agent-ask not detected globally; install: pi install npm:pi-agent-ask (project-local installs may still work).")
+            }
+            lines.append("  Last event: \(item.lastEvent.map { formatter.string(from: $0) } ?? "none recorded")")
+        }
+        return lines
+    }
     static func run(_ args: [String]) -> Int32 {
         guard let command = args.first else { return 0 }
+        // The question hook prints `{}` itself when the worker opts out.
+        if hookRoute(args) == .claudeQuestion { return runClaudeQuestionHook() }
         // Managed worker processes must never notify the human directly.
         if ["hook", "notify"].contains(command), ProcessInfo.processInfo.environment["SPLASH_FINISH_DISABLED"] == "1" {
             if command == "hook", args.count >= 2, args[1] == "agy" || args[1] == "antigravity" {
@@ -170,15 +246,7 @@ import SplashFinishCore
                 guard args.count == 1 else { throw EventError.invalid("doctor takes no arguments") }
                 let inbox = try StateFile(url: AppPaths.splashFinish().state).load()
                 let statuses = try integrationInstaller().inspect(inbox: inbox)
-                let formatter = ISO8601DateFormatter()
-                for item in statuses {
-                    print("\(item.agent.rawValue): \(item.state.rawValue)")
-                    print("  \(item.detail)")
-                    if item.agent == .pi {
-                        print(item.piAskDetected ? "  pi-agent-ask detected; run install-skills to enable rich questions." : "  pi-agent-ask not detected globally; install: pi install npm:pi-agent-ask (project-local installs may still work).")
-                    }
-                    print("  Last event: \(item.lastEvent.map { formatter.string(from: $0) } ?? "none recorded")")
-                }
+                doctorLines(statuses).forEach { print($0) }
             case "notify":
                 let options = try Options(args.dropFirst(), allowed: ["--agent", "--task", "--status", "--title", "--detail", "--project", "--source-url", "--run", "--sequence"])
                 guard let agent = options["agent"], let task = options["task"],
@@ -196,14 +264,9 @@ import SplashFinishCore
                                        source: source, run: run, sequence: sequence)
                 try send(DeepLink.eventURL(event))
             case "install-skills", "uninstall-skills":
-                let options = try Options(args.dropFirst(), allowed: ["--agent"])
-                let selection = options["agent"] ?? "all"
-                let agents: [AgentKind]
-                if selection == "all" { agents = AgentKind.allCases }
-                else if selection == "antigravity" { agents = [.agy] }
-                else if let agent = AgentKind(rawValue: selection) { agents = [agent] }
-                else { throw EventError.invalid("Agent must be all, claude, codex, copilot, agy, pi or omp") }
-                try integrationInstaller().run(install: command == "install-skills", agents: agents).forEach { print($0) }
+                let request = try skillsRequest(args)
+                try integrationInstaller().run(install: request.install, agents: request.agents,
+                                               claudeQuestions: request.claudeQuestions).forEach { print($0) }
             default: throw EventError.invalid("Unknown command: \(command). Try splash-finish --help")
             }
             return 0

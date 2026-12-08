@@ -7,7 +7,7 @@ import SplashFinishCore
 @MainActor @Observable final class AppModel {
     private(set) var inbox = Inbox()
     private(set) var selection = KeyboardSelection()
-    private(set) var questions: [String: PiQuestion] = [:]
+    private(set) var questions: [String: QuestionForm] = [:]
     private(set) var questionErrors: [String: String] = [:]
     private(set) var submittingQuestions = Set<String>()
     @ObservationIgnored private var questionConnections: [String: QuestionConnection] = [:]
@@ -38,10 +38,12 @@ import SplashFinishCore
         selection.reconcile(keys: orderedKeys)
         scheduleWake()
     }
+    /// An open question card replaces its client's own attention entry for the same session.
     var items: [AgentEvent] {
         inbox.items.filter { event in
-            guard event.agent.lowercased() == "pi", event.status == .attention else { return true }
-            return !questions.values.contains { $0.session == event.task }
+            guard event.status == .attention, QuestionTask.id(fromTask: event.task) == nil else { return true }
+            let agent = Inbox.agentKey(event.agent)
+            return !questions.values.contains { $0.session == event.task && Inbox.agentKey($0.kind.displayName) == agent }
         }
     }
     var attention: [AgentEvent] { items.filter { $0.status == .attention } }
@@ -78,44 +80,53 @@ import SplashFinishCore
     func openQuestion(id: String) {
         guard questionConnections[id] == nil, let connection = QuestionConnection(id: id) else { return }
         questionConnections[id] = connection
-        connection.onQuestion = { [weak self] question in
-            guard let self else { return }
-            self.questions[id] = question
-            self.receive(AgentEvent(task: "question-" + id, agent: "pi", status: .attention,
-                                    title: "Question awaiting your answer", detail: "pi-agent-ask", project: question.project,
-                                    source: question.rex.map { EventSource(bundleID: RexSource.bundleID, rex: $0) }
-                                        ?? question.orca.map { EventSource(bundleID: OrcaSource.bundleID, orca: $0) }))
-        }
+        connection.onQuestion = { [weak self] question in self?.present(question, id: id) }
         connection.onResult = { [weak self] ok, error in
             guard let self else { return }
             self.submittingQuestions.remove(id)
-            self.questionErrors[id] = ok ? nil : (error ?? "Pi did not accept the answer.")
+            let client = self.questions[id]?.kind.displayName ?? "The agent"
+            self.questionErrors[id] = ok ? nil : (error ?? "\(client) did not accept the answer.")
         }
         connection.onEnd = { [weak self] in
             guard let self else { return }
             let lostConfirmation = self.submittingQuestions.remove(id) != nil
             let failure = self.questionErrors[id]
+            let form = self.questions[id]
             if lostConfirmation || failure != nil {
-                self.message = failure ?? "Answer confirmation was lost. Check the question in pi."
+                self.message = failure ?? "Answer confirmation was lost. Check the question in \(form?.kind.displayName ?? "the agent")."
             }
             self.questions.removeValue(forKey: id)
             self.questionErrors.removeValue(forKey: id)
             self.questionConnections.removeValue(forKey: id)
-            self.inbox.dismiss(key: "pi:question-" + id)
+            if let form { self.inbox.dismiss(key: Self.questionEvent(form, id: id).key) }
             self.selection.reconcile(keys: self.orderedKeys)
             self.persist(); self.scheduleWake(); self.onChange?(lostConfirmation || failure != nil)
         }
         connection.start()
     }
-    func answerQuestion(id: String, value: [String: Any]) {
+    /// The inbox card for an open question of any client.
+    static func questionEvent(_ form: QuestionForm, id: String) -> AgentEvent {
+        AgentEvent(task: QuestionTask.prefix + id, agent: form.kind.displayName, status: .attention,
+                   title: "Question awaiting your answer", detail: form.kind.via, project: form.project,
+                   source: form.eventSource)
+    }
+    /// Shows a form that arrived on a question connection.
+    func present(_ form: QuestionForm, id: String) {
+        questions[id] = form
+        receive(Self.questionEvent(form, id: id))
+    }
+    func answerQuestion(id: String, value: QuestionResponse) {
         guard let connection = questionConnections[id], !submittingQuestions.contains(id) else { return }
         questionErrors[id] = nil; submittingQuestions.insert(id)
         if !connection.answer(value) {
             submittingQuestions.remove(id); questionErrors[id] = "Answer is too large or the connection is unavailable."
         }
     }
-    func usePi(id: String) {
+    /// "Answer in pi", "Answer in terminal", "Answer in Codex" or "Skip": close the card and
+    /// leave the question to the client, returning to where it was asked when that is known.
+    func leaveQuestion(id: String) {
         let event = inbox.items.first { questionID(for: $0) == id }
+        let client = questions[id]?.kind
         if let event, event.source?.rex != nil {
             message = nil
             SourceNavigator.open(event, model: self) { [weak self] reachedExactSource in
@@ -124,7 +135,8 @@ import SplashFinishCore
             return
         }
         questionConnections[id]?.end()
-        if let event, event.source?.orca != nil { openSource(event) }
+        guard let event, let source = event.source else { return }
+        if source.orca != nil || client?.returnsToSource == true { openSource(event) }
     }
     func openSource(_ event: AgentEvent) {
         message = nil
@@ -134,15 +146,17 @@ import SplashFinishCore
             self.persist(); self.scheduleWake(); self.onChange?(false)
         }
     }
+    /// The open question behind a card, for every client.
     func questionID(for event: AgentEvent) -> String? {
-        guard event.agent.lowercased() == "pi", let id = QuestionTask.id(fromTask: event.task) else { return nil }
-        return questions[id] == nil ? nil : id
+        guard let id = QuestionTask.id(fromTask: event.task), let form = questions[id],
+              Inbox.agentKey(event.agent) == Inbox.agentKey(form.kind.displayName) else { return nil }
+        return id
     }
     /// Footer notices describe the last thing that went wrong. Any deliberate
     /// action on the inbox starts afresh instead of leaving an old error on screen.
     func dismiss(_ event: AgentEvent) {
         message = nil
-        if let id = questionID(for: event) { usePi(id: id); return }
+        if let id = questionID(for: event) { leaveQuestion(id: id); return }
         inbox.dismiss(key: event.key); selection.reconcile(keys: orderedKeys)
         persist(); scheduleWake(); onChange?(false)
     }

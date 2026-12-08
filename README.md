@@ -97,7 +97,7 @@ For notifications from local Agterm sessions, `notify` and installed hooks pick 
 
 ### Returning to Orca
 
-Agents started in a **local Orca terminal** automatically pass their terminal handle, workspace and pane identity to Splash Finish. This works with pi, Claude Code, Codex and manual `splash-finish notify` calls; no per-project setup is needed. Changing the agent's working directory does not change the captured workspace. For rich pi questions, **Answer in pi** also returns to that terminal (reload the updated question adapter first).
+Agents started in a **local Orca terminal** automatically pass their terminal handle, workspace and pane identity to Splash Finish. This works with pi, Claude Code, Codex and manual `splash-finish notify` calls; no per-project setup is needed. Changing the agent's working directory does not change the captured workspace. For question cards, **Answer in pi** and **Answer in terminal** also return to that terminal (reload the updated question adapter first).
 
 Agents running in Orca's **built-in chat** have no terminal of their own; they pass their chat session identity instead. Clicking such a notification opens that exact chat and brings its workspace on screen, so a chat stays reachable even after you moved on to other work. Chats and terminals are ordered attempts: if one is gone, the other is still tried.
 
@@ -105,7 +105,7 @@ Orca is contacted only when you click a notification, not on every agent event. 
 
 New in **0.3.12 (build 18)**: return to the original local Rex pane.
 
-Rex terminals inherit `REX_SESSION` and `REX_BLOCK`. Splash Finish captures both full IDs when the event is sent through manual `notify`, pi, Claude Code or Codex hooks. Rich pi questions also carry these IDs and their “Use pi” action returns to that pane. A click resolves the saved block inside the saved session, then uses these commands (all with `--autostart=false --timeout 3s`):
+Rex terminals inherit `REX_SESSION` and `REX_BLOCK`. Splash Finish captures both full IDs when the event is sent through manual `notify`, pi, Claude Code or Codex hooks. Question cards from pi and Claude Code also carry these IDs, and **Answer in pi** or **Answer in terminal** returns to that pane. A click resolves the saved block inside the saved session, then uses these commands (all with `--autostart=false --timeout 3s`):
 
 ```sh
 rex block inspect -s SESSION BLOCK --json
@@ -137,6 +137,7 @@ Deep links are not authenticated: any local app can send them. They display boun
 ```sh
 splash-finish install-skills                 # all agents
 splash-finish install-skills --agent omp     # claude | codex | copilot | agy | pi | omp
+splash-finish install-skills --agent claude --questions on   # answer AskUserQuestion here (off by default)
 splash-finish uninstall-skills               # remove all Splash Finish integrations
 splash-finish uninstall-skills --agent codex
 ```
@@ -144,6 +145,7 @@ splash-finish uninstall-skills --agent codex
 | Agent | What is installed | Signals |
 |---|---|---|
 | Claude Code | user skill and `~/.claude/settings.json` hooks | `Stop`, `StopFailure`, permission and supported input notifications |
+| Claude Code questions (opt-in) | one `PreToolUse` group in `~/.claude/settings.json` with matcher `^AskUserQuestion$` and timeout 3600 s | `AskUserQuestion` is shown and answered in Splash Finish; no other tool is gated. See [Answering questions in Splash Finish](#answering-questions-in-splash-finish) |
 | Codex | user skill and `~/.codex/hooks.json` hooks | `Stop`, `PermissionRequest`, and accepted async questions when exposed through `PostToolUse`; `/hooks` trust required |
 | GitHub Copilot CLI | user skill and `~/.copilot/hooks/splash-finish.json` | turn end, new prompt, session end, and supported permission/input notifications |
 | Antigravity (`agy`) | native plugin at `~/.gemini/config/plugins/splash-finish` (`plugin.json`, `hooks.json`, and skill) | `Stop` (with final reply preview, errors, and cancellation), `ask_question` prompts, and new-turn clearing via `PreInvocation` |
@@ -170,22 +172,34 @@ Open **Integrations…** in the menu bar or run `splash-finish doctor` to inspec
 
 The installer preserves unrelated hooks/settings, rejects unmanaged files and symlinked configuration paths, and writes a uniquely named backup before changing an existing shared JSON config, keeping the three newest backups. Reinstall updates only Splash Finish entries, and the app offers a repair when its version or location changed because hooks embed the absolute path of the binary. Config locations honor `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `ANTIGRAVITY_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`; Copilot skills and hooks both use `COPILOT_HOME` when set, and Antigravity installs its plugin under `$ANTIGRAVITY_CONFIG_DIR/plugins/splash-finish`. Removal does not delete the app, unrelated hooks, or configuration backups. Start a new Antigravity / `agy` session, restart Copilot CLI, or run `/reload` in existing pi sessions after changes.
 
-### Rich pi questions
+### Answering questions in Splash Finish
+
+Questions with choices from pi and Claude Code open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
+
+The leave button closes the card without answering and leaves the question to the client: **Answer in pi**, **Answer in terminal** (Claude Code), **Answer in Codex**, or **Skip** for MCP clients. If the app is unavailable or a form is unsupported, the client asks as it always does.
+
+Question text and answers travel over a per-request local Unix socket in a user-private directory (`/tmp/sf-<uid>`), not in the deep link (`splash-finish://question?id=…` carries only a random id) or in the saved inbox. Other processes running as your user are not a security boundary. Details: [docs/questions.md](docs/questions.md).
+
+#### Claude Code
+
+Turn it on with `splash-finish install-skills --agent claude --questions on`, or with **Answer Claude Code questions here** in **Integrations…** (applies at once). It is off on a first install; a reinstall without `--questions` keeps the current state, `--questions off` turns it off, and `uninstall-skills` removes it. Restart Claude Code after a change. `splash-finish doctor` shows the state.
+
+The installer adds one `PreToolUse` group, matched only to `^AskUserQuestion$`, with a 3600-second timeout; other hooks are kept. When you submit the card, the hook allows `AskUserQuestion` with your answers filled in: the questions stay unchanged, each answer is keyed by its question text, several choices are joined with `, `, and your own answer goes in as text. It prints `{}` and Claude Code asks its usual question in the terminal when you press **Answer in terminal**, when the app cannot be reached, when `SPLASH_FINISH_DISABLED=1`, on unexpected input, or after 3590 seconds. When Claude Code ends the call, the card goes away. The hook never allows or denies any other tool.
+
+#### pi
 
 Install [pi-agent-ask](https://github.com/alexshpunt/pi-agent-ask) separately with `pi install npm:pi-agent-ask`. Do not install it alongside another provider of `ask_user`. Splash Finish checks the globally configured package and recommends installation if it is not detected; project-local and manually loaded packages cannot always be detected.
 
 Run `splash-finish install-skills --agent pi` to install the integration. Rich questions are enabled automatically when pi-agent-ask is detected globally; an already-enabled integration is preserved on reinstall. Use the checkbox in **Integrations…** to enable or disable rich questions explicitly, including for project-local installations; the checkbox applies immediately. Run `/reload` in existing pi sessions after changes. Splash Finish never installs or removes pi-agent-ask itself.
 
-The adapter uses pi-agent-ask's documented versioned lifecycle and submit events, without patching its UI. It supports multiple questions, single/multiple choices, custom answers, question and option notes. Submit waits for pi's acknowledgement; if the terminal answers first, the card closes. **Answer in pi** closes the card without answering it; Snooze preserves it; Clear all keeps pending questions. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. If the app is unavailable or a form is unsupported, the original pi interface remains available.
-
-Question text and answers travel over a per-request local Unix socket in a user-private directory, not in the deep link or persisted inbox. Other processes running as your user are not a security boundary. A newer or older pi-agent-ask version may change its event contract; version 2.0.2 is the tested baseline.
+The adapter uses pi-agent-ask's documented versioned lifecycle and submit events, without patching its UI. It supports multiple questions, single/multiple choices, custom answers, question and option notes. Submit waits for pi's acknowledgement; if the terminal answers first, the card closes. **Answer in pi** closes the card without answering it. A newer or older pi-agent-ask version may change its event contract; version 2.0.2 is the tested baseline.
 
 ## 🔒 Local by default
 
 - No accounts or analytics. Standalone copies check the public update feed on bobuk.io and download signed archives from GitHub; the **installer** contacts GitHub. Homebrew-managed copies use Homebrew when you request an update. These services receive normal network request metadata; inbox contents are not sent.
 - The inbox is stored in `~/Library/Application Support/Splash Finish/state.json` with private file permissions. Event titles may contain short excerpts from the agent's final response; don't put secrets in them. Source URLs may also be persisted.
 - Hooks receive agent-supplied JSON locally, but the app does not store whole transcripts or tool inputs. Titles and details retain at most 4 KiB of UTF-8 text each for Markdown parsing; the compact panel shows only a preview. `status --raw` includes these retained excerpts. Markdown URLs are clickable only for `http`/`https`, without embedded credentials; images/HTML are never loaded.
-- Event payloads are bounded; malformed links and unsafe source URL schemes are rejected. Hook failures do not block the agent or approve permissions.
+- Event payloads are bounded; malformed links and unsafe source URL schemes are rejected. Hook failures do not block the agent or approve permissions. The only hook that returns a decision is the opt-in Claude Code question hook, and only for `AskUserQuestion` you answered in the card.
 - Opening an external source link is a user-initiated action. App activation is best-effort, not proof of the correct terminal tab.
 - This is a menu bar agent, not a background daemon. It runs after you open it (or enable Start at Login); a deep link or the CLI can also launch it.
 
