@@ -36,6 +36,7 @@ public enum HookEvent {
             // A Stop hook means a response ended, not that its claims were verified.
             status = .done
             let answer = json["last_assistant_message"] as? String ?? ""
+            if MessageText.isStructuredJSON(answer) { return nil }
             title = MessageText.clean(answer)
             if title.isEmpty { title = "Response completed" }
             detail = "Ready for review"
@@ -183,7 +184,9 @@ public enum HookEvent {
             default:
                 status = .done
                 let reply = (json["transcriptPath"] as? String).flatMap(lastAgyTranscriptReply(at:))
-                title = reply ?? "Response completed"
+                if let reply, MessageText.isStructuredJSON(reply) { return nil }
+                let cleaned = reply.map(MessageText.clean) ?? ""
+                title = cleaned.isEmpty ? "Response completed" : cleaned
                 detail = fullyIdle ? "Ready for review" : "Background work may continue"
             }
         default:
@@ -219,8 +222,7 @@ public enum HookEvent {
             if type == "PLANNER_RESPONSE",
                (entry["source"] as? String ?? "MODEL") == "MODEL",
                let content = entry["content"] as? String {
-                let cleaned = MessageText.clean(content)
-                if !cleaned.isEmpty { return cleaned }
+                if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return content }
             }
         }
         return nil

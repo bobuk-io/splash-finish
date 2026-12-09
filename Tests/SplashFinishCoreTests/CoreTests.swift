@@ -256,16 +256,21 @@ final class EventTests: XCTestCase {
             payload.removeValue(forKey: "transcript_path")
             XCTAssertNotNil(try parse(), name)
         }
-        // JSON can be a valid user-requested result. Do not filter by content.
-        let payload: [String: Any] = [
+        // Structured JSON replies (e.g. helper/classifier outputs) are ignored on Stop;
+        // normal prose with an empty transcript_path is still accepted for Claude.
+        let jsonPayload: [String: Any] = [
             "session_id": "real", "hook_event_name": "Stop",
             "transcript_path": "/tmp/rollout.jsonl", "last_assistant_message": "{\"suggestions\":[]}"
         ]
-        let data = try JSONSerialization.data(withJSONObject: payload)
-        XCTAssertEqual(try HookEvent.parse(agent: "codex", input: data)?.title, "{\"suggestions\":[]}")
-        var claude = payload
-        claude["transcript_path"] = ""
+        let jsonData = try JSONSerialization.data(withJSONObject: jsonPayload)
+        XCTAssertNil(try HookEvent.parse(agent: "codex", input: jsonData))
+        var claude: [String: Any] = [
+            "session_id": "real", "hook_event_name": "Stop",
+            "transcript_path": "", "last_assistant_message": "All checks passed."
+        ]
         XCTAssertNotNil(try HookEvent.parse(agent: "claude", input: JSONSerialization.data(withJSONObject: claude)))
+        claude["last_assistant_message"] = "{\"suggestions\":[]}"
+        XCTAssertNil(try HookEvent.parse(agent: "claude", input: JSONSerialization.data(withJSONObject: claude)))
     }
     func testHookMapping() throws {
         func parse(_ event: String, extra: [String: Any] = [:], agent: String = "codex") throws -> AgentEvent? {

@@ -92,4 +92,68 @@ final class MessageTextTests: XCTestCase {
             XCTAssertEqual(MessageText.plain(event.title), "Готово: release")
         }
     }
+
+    func testStructuredJSONDetection() {
+        for payload in [
+            #"{"wrong": "Не заданы команды", "means": "Агент не проверил"}"#,
+            #"  {"lines": ["Просят принять lowkeyctl"]}  "#,
+            #"[{"id": 1}, {"id": 2}]"#,
+            "```json\n{\"ok\": true}\n```",
+            "```\n[1, 2, 3]\n```",
+            "{\"long\": \"" + String(repeating: "a", count: 5000) + "\"}",
+        ] {
+            XCTAssertTrue(MessageText.isStructuredJSON(payload), payload)
+        }
+        for prose in [
+            "",
+            "I checked the paths and catalogs.",
+            "Response is {\"ok\": true}",
+            "[release](https://example.com)",
+            "42",
+            "true",
+            "\"Done\"",
+            "{not valid json}",
+            "```json\n{\"a\": 1}\n```\nAnd more text\n```json\n{\"b\": 2}\n```",
+        ] {
+            XCTAssertFalse(MessageText.isStructuredJSON(prose), prose)
+        }
+    }
+
+    func testStopHookIgnoresStructuredJSONReplies() throws {
+        let payloads = [
+            #"{"wrong": "Не заданы команды для проверки работы", "means": "Агент"}"#,
+            #"{"lines": ["Просят принять lowkeyctl ALIAS navigate URL"]}"#,
+            "```json\n{\"status\": \"ok\"}\n```",
+            "{\"blob\": \"" + String(repeating: "x", count: 5000) + "\"}",
+        ]
+        for payload in payloads {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "session_id": "s1",
+                "hook_event_name": "Stop",
+                "last_assistant_message": payload,
+            ])
+            for agent in ["claude", "codex"] {
+                XCTAssertNil(try HookEvent.parse(agent: agent, input: data), "\(agent): \(payload)")
+            }
+        }
+    }
+
+    func testAgyStopHookIgnoresStructuredJSONReply() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transcript = directory.appendingPathComponent("transcript.jsonl")
+        let entry = try JSONSerialization.data(withJSONObject: [
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "content": #"{"wrong": "nothing", "means": "ok"}"#,
+        ])
+        try entry.write(to: transcript)
+        let input = try JSONSerialization.data(withJSONObject: [
+            "conversationId": "c1",
+            "hookEventName": "Stop",
+            "transcriptPath": transcript.path,
+        ])
+        XCTAssertNil(try HookEvent.parse(agent: "agy", input: input))
+    }
 }

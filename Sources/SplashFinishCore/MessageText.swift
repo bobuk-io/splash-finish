@@ -53,4 +53,29 @@ public enum MessageText {
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return false }
         return !url.absoluteString.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
+
+    /// True when the entire message is a JSON object or array (optionally inside a single
+    /// fenced code block). Automated helper runs emit structured JSON as their final reply;
+    /// those are machine payloads rather than notifications for the user.
+    public static func isStructuredJSON(_ text: String) -> Bool {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("```") {
+            guard let firstNewline = trimmed.firstIndex(of: "\n"),
+                  trimmed.hasSuffix("```") else { return false }
+            let header = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 3)..<firstNewline]
+                .trimmingCharacters(in: .whitespaces).lowercased()
+            guard header.isEmpty || header == "json" else { return false }
+            let bodyEnd = trimmed.index(trimmed.endIndex, offsetBy: -3)
+            guard firstNewline < bodyEnd else { return false }
+            trimmed = trimmed[trimmed.index(after: firstNewline)..<bodyEnd]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+                || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")),
+              let parsed = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) else {
+            return false
+        }
+        return parsed is [String: Any] || parsed is [Any]
+    }
 }
