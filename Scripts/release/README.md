@@ -40,7 +40,7 @@ tracked `Package.resolved` holds one revision, for the Swift package and for the
 
 1. clones public `main` once; the commit of that clone is the revision of the whole cycle, also when
    `main` moves on meanwhile. An older or rewritten `main`, which does not contain the locked
-   revision, is refused;
+   revision, is refused. So are a ref and `BOBUKKIT_REPO`, before anything is fetched;
 2. writes the revision into `Package.resolved` and lets SwiftPM resolve exactly that. The pins of other
    packages must stay as they were; when anything fails here, the old lock is put back;
 3. copies `Scripts/release` and the entry points of `ENTRIES` from the same clone, and removes a marked
@@ -80,6 +80,8 @@ release; that is a Deploy.)
 | `Package.resolved is missing` or `malformed` | `git checkout -- Package.resolved`. After a merge conflict: take either side and run `Scripts/check.sh`. |
 | `SwiftPM cannot resolve … other new dependencies`, `would change other pins` | Another package changed in `Package.swift`: run `swift package resolve`, check and commit that change, then start the cycle again. |
 | `does not contain the locked …; refusing an older or rewritten kit` | Public `main` went back or was rewritten. Find out why before you delete the BobukKit pin. |
+| `A pinned app follows only public main`, `takes the kit only from …` | Run it without a ref and without `BOBUKKIT_REPO`. To go back to the committed kit: `git checkout -- Package.resolved Scripts`. |
+| `is an older kit than the one in this app` | The fetched kit does not know pinned apps. For `main`: find out why it went back. A ref that old works only in an app with `Vendor/BobukKit` and an intact `Scripts/release/dependency.sh`. |
 | `No SwiftPM checkout`, `is at …, not at the locked`, `has local changes`, `came from …`, `not on branch main` | Remove `.build` and run `Scripts/check.sh --locked`. |
 | `edit mode`, `Packages/BobukKit replaces` | `swift package unedit BobukKit`. |
 | `A SwiftPM mirror replaces` | `swift package config unset-mirror --original https://github.com/bobuk-io/BobukKit.git`, or unset `SWIFTPM_MIRROR_CONFIG`. |

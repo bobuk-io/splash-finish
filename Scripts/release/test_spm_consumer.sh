@@ -125,6 +125,10 @@ wiring 'Scripts/check.sh --locked' "$A" 0 Scripts/check.sh --locked
 [[ "$(tree "$BASE")" == "$before" ]] || broken 'Scripts/check.sh --locked changed a file'
 cp -R "$BASE" "$TMP/good"
 B=$(fixture_advance "$KIT" B)
+: > "$STATE/calls.log"
+if (cd "$BASE" && bash Scripts/update_bobukkit.sh "$A") >"$TMP/out" 2>&1; then broken 'Scripts/update_bobukkit.sh accepted a ref'; fi
+if (cd "$BASE" && BOBUKKIT_REPO="$FIXTURE_URL" bash Scripts/update_bobukkit.sh) >"$TMP/out" 2>&1; then broken 'Scripts/update_bobukkit.sh accepted BOBUKKIT_REPO'; fi
+[[ "$(fetches)" == 0 && "$(tree "$BASE")" == "$before" ]] || broken 'a refused ref or BOBUKKIT_REPO fetched a kit or changed a file'
 wiring 'Scripts/check.sh --locked after main moved' "$A" 0 Scripts/check.sh --locked
 [[ "$(tree "$BASE")" == "$before" ]] || broken 'Scripts/check.sh --locked changed a file after main moved'
 wiring 'Scripts/check.sh' "$B" 1 Scripts/check.sh
