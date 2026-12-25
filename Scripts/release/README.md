@@ -1,12 +1,12 @@
 # bobuk.io release kit
 
-One release scheme for every native `bobuk-io` app (Ting, Splash Finish, HAScS, lowkey).
-The files in `Scripts/release/` and the six entry points in `Scripts/` are identical in every
-repository. The canonical copy is `BobukKit/ReleaseKit` (`release/` and `entry/`), next to the
+One release scheme for every native `bobuk-io` app (Ting, Splash Finish, HAScS, lowkey, Groundwork).
+The files in `Scripts/release/` and the entry points in `Scripts/` (listed in `ENTRIES`) are the
+same in every app at the same kit revision. The canonical copy is `BobukKit/ReleaseKit` (`release/` and `entry/`), next to the
 shared Swift package. Change it there, run `ReleaseKit/release/test_kit.sh` and raise the kit's
-`VERSION`; each app then takes the landed kit in its own Ticket with `Scripts/update_bobukkit.sh`,
-and `Scripts/update_bobukkit.sh --check` finds drift. `.bobukkit-release` marks a managed copy.
-Never edit the copy in an app repository.
+`VERSION`; each app then takes the landed kit in its own Ticket with `Scripts/check.sh`,
+and `Scripts/update_bobukkit.sh --check` finds drift. `.bobukkit-release` marks a managed copy and
+`.bobukkit-files` lists its hashes. Never edit the copy in an app repository.
 
 ## Commands
 
@@ -19,12 +19,90 @@ Never edit the copy in an app repository.
 | `Scripts/install.sh [App.app]` | Install an already notarized app in `INSTALL_DIR` and restart it. |
 | `Scripts/release/homebrew.sh [--publish]` | Print or publish the cask from `Scripts/homebrew_cask.rb`. |
 | `Scripts/package_app.sh [debug|release]` | Build and sign the app bundle (see Packaging). |
-| `Scripts/update_bobukkit.sh [--check] [ref]` | Copy BobukKit at `ref` (default `main`) from a fresh clone into the app, or only check the copies. |
+| `Scripts/check.sh` | A new verification cycle: public BobukKit `main`, then the app's build and tests (below). |
+| `Scripts/check.sh --locked` | The same checks with the committed `Package.resolved`. |
+| `Scripts/update_bobukkit.sh [--locked|--check]` | Only the kit: a new cycle without the app's checks, the locked resolution, or a read-only comparison. |
+| `Scripts/release/test_spm_consumer.sh [app]` | The app's SwiftPM contract, offline with mocks, under a minute. |
+| `Scripts/release/verify_spm_build.sh [app|--fixture]` | Clean real builds, all tests and an ad hoc universal bundle; several minutes. |
 | `Scripts/release/doctor.sh` | Readiness check: configuration, tools, identity and notary profile (and where they come from), Sparkle tools and key, GitHub. Publishes nothing. |
 | `Scripts/release/test_kit.sh` | Offline tests of the kit with mocks. Safe to run any time. |
 
 `release_next.sh`, `release.sh` and `publish.sh` make a real release. Never run them to check
 something; use `doctor.sh` and `test_kit.sh`.
+
+## The kit revision: new cycle and locked checks
+
+An app declares `.package(url: "https://github.com/bobuk-io/BobukKit.git", branch: "main")`. Its
+tracked `Package.resolved` holds one revision, for the Swift package and for these scripts.
+`dependency.sh` implements all of it.
+
+**A new cycle**, `Scripts/check.sh`:
+
+1. clones public `main` once; the commit of that clone is the revision of the whole cycle, also when
+   `main` moves on meanwhile. An older or rewritten `main`, which does not contain the locked
+   revision, is refused;
+2. writes the revision into `Package.resolved` and lets SwiftPM resolve exactly that. The pins of other
+   packages must stay as they were; when anything fails here, the old lock is put back;
+3. copies `Scripts/release` and the entry points of `ENTRIES` from the same clone, and removes a marked
+   `Vendor/BobukKit`;
+4. compares everything (`--check`), then runs `swift build`, the full `swift test` with `TEST_ARGS`, and
+   `EXTRA_TESTS`.
+
+Any failure ends the cycle with an error; there is no fallback to an older kit. A new revision needs a
+**new commit of the app** with `Package.resolved` and `Scripts/` together, after the checks pass.
+
+**Locked verification**, `Scripts/check.sh --locked`, repeats step 4 with the committed lock
+(`--force-resolved-versions`) and changes no tracked file. Review, the Merge train, packaging and a
+Deploy use only this: `doctor.sh`, `release.sh`, `package_app.sh` and the Sparkle tools resolve the locked
+versions first, also in `.build/release-tests` and for both architectures, and never start a new
+cycle. A mismatch stops them before the tests, signing, installation or publication.
+
+`Scripts/update_bobukkit.sh --check` writes nothing. It refuses, with the reason: a missing or malformed
+lock; another source, branch or a short revision; a local path, `swift package edit` or a mirror; a
+checkout in `.build` that is missing, at another commit, from another origin, not on `main`, or
+changed; and a changed, missing, extra or obsolete managed file. It compares with the scripts of
+the locked revision, taken from the checkout's git objects; a sibling `../BobukKit` and the current
+`main` do not matter.
+
+### No GitHub account
+
+The kit is a public repository, read over HTTPS. The scripts that fetch it run Git and SwiftPM with
+`HOME=/var/empty`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0` and
+`--disable-netrc --disable-keychain`. They read no token, netrc, SSH key, credential helper or Git setting
+of the person, never ask for one, and change no access setting. (`gh` is still needed to publish a
+release; that is a Deploy.)
+
+### Recovery
+
+| Message | What to do |
+| --- | --- |
+| `Cannot fetch …; nothing was changed` | Check the network and start the cycle again. To work offline, use `--locked` with a resolved `.build`. |
+| `Package.resolved is missing` or `malformed` | `git checkout -- Package.resolved`. After a merge conflict: take either side and run `Scripts/check.sh`. |
+| `SwiftPM cannot resolve … other new dependencies`, `would change other pins` | Another package changed in `Package.swift`: run `swift package resolve`, check and commit that change, then start the cycle again. |
+| `does not contain the locked …; refusing an older or rewritten kit` | Public `main` went back or was rewritten. Find out why before you delete the BobukKit pin. |
+| `No SwiftPM checkout`, `is at …, not at the locked`, `has local changes`, `came from …`, `not on branch main` | Remove `.build` and run `Scripts/check.sh --locked`. |
+| `edit mode`, `Packages/BobukKit replaces` | `swift package unedit BobukKit`. |
+| `A SwiftPM mirror replaces` | `swift package config unset-mirror --original https://github.com/bobuk-io/BobukKit.git`, or unset `SWIFTPM_MIRROR_CONFIG`. |
+| `The managed files differ from the locked …` | `git checkout -- Scripts`, or a new cycle. Move your own changes to the kit. |
+| `belongs to the app, and the kit now has an entry point of that name` | Rename the app's script. |
+| `no longer an entry point of the kit but has local changes` | Rename or remove that file. |
+| `Vendor/BobukKit … has files that are not of the kit's snapshot`, `Refusing unmarked directory` | Move the app's own files out, then run the cycle again. |
+| Build or tests fail after a new cycle | Fix the app in the same Ticket, or `git checkout -- Package.resolved Scripts` to stay at the old revision, and `Scripts/check.sh --locked`. |
+
+### What a locked build repeats, and what not
+
+The lock fixes the sources: the revision of every package and every kit script. It does not fix Xcode,
+the Swift toolchain, the SDK or macOS, and a bundle has its build time, git commit and signature inside, so
+two bundles are not equal byte for byte. A clean build needs GitHub, or SwiftPM's cache, to still have the
+revision. `--check` proves which files are used, not that a revision is good; that is what the app's
+tests are for. `verify_spm_build.sh --fixture` shows with the real SwiftPM that clean rebuilds stay at
+the locked revision after `main` moved.
+
+### Apps that still have Vendor/BobukKit
+
+They work as before: `Scripts/update_bobukkit.sh [ref]` copies the snapshot and `--check [ref]` compares it
+with the kit at `ref`; `BOBUKKIT_REPO` names another clone. `Scripts/check.sh` updates the snapshot and runs
+the checks, `--locked` only runs them. For the migration see the kit's `README.md`.
 
 ## One release
 
@@ -46,7 +124,7 @@ Nothing in the kit commits, pushes or touches a landing checkout.
       GitHub release of the version (table below); for a build, the version greater than the latest GitHub release, (with
       Sparkle) the build number greater than the published feeds, and the signing identity and
       notary profile;
-   2. runs `Scripts/release.sh`: the full test suite runs in the background in
+   2. runs `Scripts/release.sh`: first the locked dependencies (above); then the full test suite runs in the background in
       `.build/release-tests` while the universal app builds, is checked and notarized; nothing
       is installed or published unless the tests pass;
    3. runs `Scripts/publish.sh`: first the same check of the commit, then
@@ -114,7 +192,7 @@ For an app with `SPARKLE_ACCOUNT`, `sparkle_tools` (`common.sh`, used by `appcas
 1. `SPARKLE_BIN`, when it is set;
 2. the cache `.build/sparkle-tools/bin`, when the first line of `.build/sparkle-tools/CHANGELOG`
    is `# 2.10.1`;
-3. after `swift package resolve`, the SwiftPM artifact `.build/artifacts/sparkle/Sparkle/bin`,
+3. after `swift package resolve` (in a pinned app the locked resolution, and a mismatch stops), the SwiftPM artifact `.build/artifacts/sparkle/Sparkle/bin`,
    when its `CHANGELOG` is 2.10.1;
 4. otherwise the official `Sparkle-2.10.1.tar.xz` of the GitHub release, downloaded into a
    temporary directory, checked against the sha256 pinned in `common.sh` (the asset digest of
@@ -147,7 +225,7 @@ two keys are required.
 | `APP_IDENTITY`, `NOTARY_PROFILE` | Signing identity and notarytool profile (environment or `release.env`) | see Defaults |
 | `HOMEBREW_CASK` | Cask name in `bobuk-io/homebrew-tap`; needs `Scripts/homebrew_cask.rb` | none |
 | `TEST_ARGS` | Extra `swift test` arguments | none |
-| `EXTRA_TESTS` | Other suites after `swift test`, run with `bash -c` | none |
+| `EXTRA_TESTS` | Other suites after `swift test`, run with `bash -c`; never an update of the kit | none |
 | `VERSION_SWIFT_FILE`, `VERSION_SWIFT_PREFIX` | A source file that repeats the version after the prefix | none |
 | `BUNDLE_CHECK` | App-specific check of the built bundle (`.swift`, `.py` or an executable), given the app path | none |
 
@@ -164,8 +242,8 @@ two keys are required.
 
 `Scripts/package_app.sh [debug|release]` is a kit entry point that runs `package.sh`. It honours
 `ARCHES` (space separated), `APP_OUTPUT_DIR` (default `build/`), `SIGNING_MODE=adhoc|developer-id`
-and `APP_IDENTITY`, writes `$APP_OUTPUT_DIR/$APP_NAME.app`, builds each architecture with
-`--build-system native`, strips debug maps (`strip -S`) in release builds, embeds SwiftPM
+and `APP_IDENTITY`, writes `$APP_OUTPUT_DIR/$APP_NAME.app`, builds each architecture of the locked
+revision with `--build-system native`, strips debug maps (`strip -S`) in release builds, embeds SwiftPM
 frameworks (Sparkle) and resource bundles, and signs inside out with the Hardened Runtime and a
 secure timestamp for Developer ID. Release builds of apps with `SPARKLE_PUBLIC_KEY` and
 `LANDING_SLUG` get `SUFeedURL` (`https://bobuk.io/apps/<slug>/appcast.xml`) and `SUPublicEDKey`.

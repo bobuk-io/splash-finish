@@ -192,20 +192,45 @@ signing_summary() {
   echo "NOTARY_PROFILE: $NOTARY_PROFILE ($NOTARY_PROFILE_SOURCE)"
 }
 
+# How this app takes BobukKit (dependency.sh). A pinned app resolves only the versions of its
+# Package.resolved; SWIFT_LOCKED is the flag for every swift build and swift test. A vendor app
+# (Vendor/BobukKit) works as before. Nothing here starts a new cycle of update_bobukkit.sh.
+KIT_MODE=$(bash "$KIT/dependency.sh" mode "$ROOT") || die "Scripts/release/dependency.sh does not work; restore Scripts/release from git."
+SWIFT_LOCKED=()
+KIT_LOCK=""
+if [[ "$KIT_MODE" == pinned ]]; then
+  SWIFT_LOCKED=(--force-resolved-versions)
+  KIT_LOCK=$(shasum -a 256 "$ROOT/Package.resolved" 2>/dev/null) || KIT_LOCK=missing
+fi
+# Resolve the locked versions into the scratch directory $1 (default .build) and check the lock,
+# the checkout and the managed files; fails with the reason on stderr.
+locked_kit() { [[ "$KIT_MODE" != pinned ]] || bash "$KIT/dependency.sh" locked "$ROOT" "${1:-}"; }
+# The same check again without resolving, and Package.resolved is byte for byte the one that this
+# script started with; it changes nothing.
+check_kit() {
+  [[ "$KIT_MODE" == pinned ]] || return 0
+  bash "$KIT/dependency.sh" check "$ROOT" "${1:-}" || return 1
+  [[ "$(shasum -a 256 "$ROOT/Package.resolved")" == "$KIT_LOCK" ]] \
+    || { echo "release: Package.resolved changed since the start." >&2; return 1; }
+}
+
 # True when the directory $1 holds the CHANGELOG of the pinned Sparkle release.
 sparkle_dir_is_pinned() { [[ -f "$1/CHANGELOG" && "$(head -1 "$1/CHANGELOG")" == "# $SPARKLE_VERSION" ]]; }
 
 # Set SPARKLE_BIN to the bin directory of the Sparkle tools and SPARKLE_SOURCE to where it came
 # from: SPARKLE_BIN when set; the cache .build/sparkle-tools; the SwiftPM artifact after
-# `swift package resolve`; else the pinned archive, downloaded into a temporary directory,
-# checked against its sha256 and only then extracted into .build/sparkle-tools.
+# `swift package resolve` (a pinned app: locked_kit, and a mismatch stops); else the pinned
+# archive, downloaded into a temporary directory, checked against its sha256 and only then
+# extracted into .build/sparkle-tools.
 sparkle_tools() {
   local cache="$ROOT/.build/sparkle-tools" artifact="$ROOT/.build/artifacts/sparkle/Sparkle" tmp sum
   if [[ -n "$SPARKLE_BIN" ]]; then SPARKLE_SOURCE=SPARKLE_BIN; export SPARKLE_BIN; return 0; fi
   if sparkle_dir_is_pinned "$cache" && [[ -d "$cache/bin" ]]; then
     SPARKLE_BIN="$cache/bin" SPARKLE_SOURCE=cache
   else
-    if [[ -f "$ROOT/Package.swift" ]]; then
+    if [[ "$KIT_MODE" == pinned ]]; then
+      locked_kit >&2 || die "The locked dependencies do not match; no Sparkle tools."
+    elif [[ -f "$ROOT/Package.swift" ]]; then
       swift package resolve >&2 || note "swift package resolve failed; Sparkle comes from its archive."
     fi
     if sparkle_dir_is_pinned "$artifact" && [[ -d "$artifact/bin" ]]; then

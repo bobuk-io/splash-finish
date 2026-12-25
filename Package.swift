@@ -8,7 +8,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.executable(name: "SplashFinish", targets: ["SplashFinish"])],
     dependencies: [
-        .package(path: "Vendor/BobukKit"),
+        // Package.resolved holds the one kit revision, also for Scripts/release; Scripts/check.sh moves it.
+        .package(url: "https://github.com/bobuk-io/BobukKit.git", branch: "main"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],
     targets: [

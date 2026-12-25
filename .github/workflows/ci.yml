@@ -22,18 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Swift tests
-        run: swift test
-      - name: Installer tests
-        run: python3 -m unittest discover -s Tests -v
-      - name: Pi extension lifecycle
-        run: node Tests/pi-extension.test.mjs
-      - name: Rich pi question lifecycle
-        run: node Tests/pi-questions.test.mjs
-      - name: OMP extension lifecycle
-        run: node Tests/omp-extension.test.mjs
-      - name: Verify vendored BobukKit
-        run: bash Vendor/BobukKit/Scripts/check-vendor.sh
+      - name: Build and test with the locked BobukKit (Swift, installer, pi, OMP and kit tests)
+        run: Scripts/check.sh --locked
       - name: Build universal app
         run: SIGNING_MODE=adhoc ARCHES='arm64 x86_64' Scripts/package_app.sh release
       - name: Verify app, architectures and embedded version

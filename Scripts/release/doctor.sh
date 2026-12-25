@@ -13,6 +13,16 @@ bad() { printf '  FAIL  %s\n' "$*"; problems=$((problems + 1)); }
 check() { local label=$1; shift; if "$@" >/dev/null 2>&1; then ok "$label"; else bad "$label"; fi; }
 
 echo "$APP_NAME $MARKETING_VERSION ($BUILD_NUMBER), bundle $BUNDLE_ID"
+# The dependencies first: with a wrong kit no other answer counts, so the doctor stops here.
+if [[ "$KIT_MODE" == pinned ]]; then
+  if kit_log=$(locked_kit 2>&1); then
+    ok "$(tail -1 <<<"$kit_log")"
+  else
+    bad "BobukKit does not match Package.resolved"
+    sed 's/^/        /' <<<"$kit_log"
+    echo "DOCTOR: $problems problem(s)"; exit 1
+  fi
+fi
 check "Scripts/package_app.sh is executable" test -x Scripts/package_app.sh
 [[ -z "$BUNDLE_CHECK" ]] || check "$BUNDLE_CHECK exists" test -f "$BUNDLE_CHECK"
 [[ -z "$HOMEBREW_CASK" ]] || check "Scripts/homebrew_cask.rb has @VERSION@ and @SHA256@" \
@@ -73,7 +83,9 @@ if [[ -n "$LANDING_SLUG" && -n "$SITE_DEPLOY" ]]; then
   else printf '  note  %s is not in PATH; the release will print "%s"\n' "${SITE_DEPLOY%% *}" "$SITE_DEPLOY"; fi
 fi
 KIT="$ROOT/../BobukKit"
-if [[ -x "$KIT/Scripts/sync.sh" ]]; then
+if [[ "$KIT_MODE" == pinned ]]; then
+  : # Checked above against Package.resolved; a sibling checkout or main does not matter.
+elif [[ -x "$KIT/Scripts/sync.sh" ]]; then
   check "release kit and Vendor/BobukKit match ../BobukKit" bash "$KIT/Scripts/sync.sh" --check "$ROOT"
 elif [[ -x "$ROOT/Scripts/update_bobukkit.sh" ]]; then
   # No sibling checkout (a CM slot, a fresh clone): check against the kit's main.

@@ -42,6 +42,15 @@ if [[ "$PACKAGE_REFUSE_RUNNING" == 1 ]] && pgrep -f -x "$APP/Contents/MacOS/$APP
   exit 1
 fi
 
+# A pinned app builds only the versions of its Package.resolved; see dependency.sh.
+KIT_MODE=$(bash "$KIT/dependency.sh" mode "$ROOT")
+SWIFT_LOCKED=()
+if [[ "$KIT_MODE" == pinned ]]; then
+  LOCK=$(shasum -a 256 Package.resolved 2>/dev/null) || LOCK=missing
+  bash "$KIT/dependency.sh" locked "$ROOT"
+  SWIFT_LOCKED=(--force-resolved-versions)
+fi
+
 # Every standard and Retina representation from the committed icon master.
 ICON_TARGET="$ROOT/.build/Icon.icns"
 mkdir -p "$ROOT/.build"
@@ -57,8 +66,13 @@ fi
 
 # The native build system writes each architecture to .build/<arch>-apple-macosx/<conf>.
 for ARCH in "${ARCH_LIST[@]}"; do
-  swift build -c "$CONF" --arch "$ARCH" --build-system native
+  swift build -c "$CONF" --arch "$ARCH" --build-system native ${SWIFT_LOCKED[@]+"${SWIFT_LOCKED[@]}"}
 done
+# Nothing is bundled or signed when the builds changed the lock, the checkout or a managed file.
+if [[ "$KIT_MODE" == pinned ]]; then
+  bash "$KIT/dependency.sh" check "$ROOT"
+  [[ "$(shasum -a 256 Package.resolved)" == "$LOCK" ]] || { echo "ERROR: the build changed Package.resolved" >&2; exit 1; }
+fi
 product() { echo ".build/$2-apple-macosx/$CONF/$1"; }
 
 mkdir -p "$OUTPUT_DIR"

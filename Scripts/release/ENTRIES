@@ -1,0 +1,12 @@
+# The managed entry points of <app>/Scripts, read by dependency.sh (sync and --check).
+#   managed <file>   copied from ReleaseKit/entry; a changed or missing copy is drift
+#   obsolete <file>  was managed once; sync removes the kit's copy, --check refuses a leftover
+# Any other file in <app>/Scripts belongs to the app. Move a retired entry to "obsolete"; never
+# just delete its line.
+managed check.sh
+managed install.sh
+managed package_app.sh
+managed publish.sh
+managed release.sh
+managed release_next.sh
+managed update_bobukkit.sh

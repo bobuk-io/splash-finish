@@ -15,6 +15,13 @@ source "$(dirname "$0")/common.sh"
 read_version
 
 [[ $# -eq 0 ]] || die "Usage: Scripts/release.sh (it takes no arguments)"
+TESTS_SCRATCH="$ROOT/.build/release-tests"
+if [[ "$KIT_MODE" == pinned ]]; then
+  # Before the tests, the build and anything that signs: both scratch directories get exactly
+  # the versions of Package.resolved.
+  stage "Dependencies: BobukKit of Package.resolved"
+  locked_kit && locked_kit "$TESTS_SCRATCH" || die "The dependencies do not match Package.resolved."
+fi
 signing_defaults
 mkdir -p "$DIST"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/release-notary.XXXXXX")
@@ -41,7 +48,7 @@ if [[ -n "$SPARKLE_ACCOUNT" ]]; then
 fi
 
 TEST_LOG="$DIST/tests.log"
-TEST_COMMAND=(swift test --scratch-path "$ROOT/.build/release-tests")
+TEST_COMMAND=(swift test --scratch-path "$TESTS_SCRATCH" ${SWIFT_LOCKED[@]+"${SWIFT_LOCKED[@]}"})
 # shellcheck disable=SC2206
 if [[ -n "$TEST_ARGS" ]]; then TEST_COMMAND+=($TEST_ARGS); fi
 # swift test, then the app's other suites (EXTRA_TESTS, run with bash -c).
@@ -116,6 +123,7 @@ if [[ -n "$TESTS_PID" ]]; then
 fi
 if grep -q 'warning:' "$TEST_LOG"; then note "The tests printed compiler warnings; see $TEST_LOG."; fi
 
+check_kit && check_kit "$TESTS_SCRATCH" || die "The dependencies changed during the release. Nothing was installed or published."
 stage "Install in $INSTALL_DIR and restart"
 bash "$KIT/install.sh" "$APP_BUNDLE"
 echo "RELEASE_READY: $ZIP"

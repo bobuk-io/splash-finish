@@ -1,6 +1,15 @@
 {
-  "originHash" : "213ea4ccebbbaa4b1c60e86fae6f298e138789f6dcee8c99b92c564af7b0a665",
+  "originHash" : "fa16f54bdd31b8a03a95d0025126340b0f18f6b91c37ba4400169163adc25066",
   "pins" : [
+    {
+      "identity" : "bobukkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/bobuk-io/BobukKit.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "73be5fe1c9cbee99a5f75c78e6d02442161a0a2a"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",

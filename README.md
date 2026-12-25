@@ -241,14 +241,32 @@ safe file writes, the ⌥⌘S hotkey, the login item, child processes and the
 Homebrew/Sparkle update flow (Sparkle itself stays an app dependency). Notification
 cards, link hit targets, question forms and keyboard commands remain app-owned.
 
-BobukKit is a self-contained local package at `Vendor/BobukKit`. Do not edit that
-copy: change BobukKit itself, then take the landed kit with `Scripts/update_bobukkit.sh`
-(`--check` finds drift). Release EXTRA_TESTS checks snapshot hashes and runs the kit tests
-without a separate checkout.
-Build with Swift 6.2 or later (required by BobukKit).
+`Package.resolved` pins one public BobukKit revision for both the Swift package and the managed
+scripts: `Scripts/release/` and the entry points listed in `Scripts/release/ENTRIES`. No GitHub
+account is needed. Build with Swift 6.2 or later (required by BobukKit).
 
 ```sh
-swift test
+Scripts/check.sh --locked              # build and run every suite, including the kit's own, at the committed revision
+Scripts/check.sh                       # a new cycle: pin the current BobukKit main, copy its scripts, then the same checks
+Scripts/update_bobukkit.sh --check     # read-only: compare the lock, the checkout and the managed scripts
+Scripts/release/test_spm_consumer.sh   # the dependency contract, offline, under a minute
+Scripts/release/verify_spm_build.sh    # clean isolated builds, all tests and a universal ad-hoc app, several minutes
+```
+
+- Only `Scripts/check.sh` without arguments moves to a newer kit. Review, landing, packaging and
+  releases stay at the locked revision. After a new cycle passes, commit `Package.resolved` and
+  `Scripts/` together; if it fails, fix Splash Finish or restore both from git.
+- Before you add a window, panel, control, hotkey, file store or process, read the documents of the
+  pinned kit: the catalog in `.build/checkouts/BobukKit/README.md`, the rules in `AGENTS.md` and the
+  recipes in `COOKBOOK.md` next to it. They appear after `Scripts/check.sh --locked` or
+  `swift package resolve`.
+- Do not edit the checkout or the managed scripts here; change them in BobukKit.
+  [The release kit's README](Scripts/release/README.md) explains how to recover from a failed check.
+
+Single suites, for work on one part:
+
+```sh
+swift test --force-resolved-versions
 bash Scripts/release/test_kit.sh    # offline release kit checks (publication order, feeds, cask, install)
 python3 -m unittest discover -s Tests -v
 node Tests/pi-extension.test.mjs       # Node 22.18+ for TypeScript stripping
