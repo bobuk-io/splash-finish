@@ -266,5 +266,7 @@ secure timestamp for Developer ID. Release builds of apps with `SPARKLE_PUBLIC_K
 
 - Never modify a ZIP after the appcast signed it. Never edit a published `appcast.xml`.
 - The Sparkle private key stays in the login Keychain; the kit only reads the public key.
+- `localize.py` writes `en.lproj` from the `L("…")` of the code and checks the other languages of an app that has
+  them (`--check` writes nothing). It is for the app's own tests; the release does not run it.
 - `check_privacy.swift` refuses home, build and temporary paths and key files in the bundle.
 - The kit has no hosted CI. Run tests and releases locally.
