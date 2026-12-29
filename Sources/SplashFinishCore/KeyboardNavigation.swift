@@ -26,19 +26,25 @@ public struct KeyboardSelection: Equatable, Sendable {
 }
 
 public enum PanelKeyAction: Equatable, Sendable {
-    case snooze, clearAll, previous, next, open
+    case snooze, dismissNotification, previous, next, open, hideInbox, clearCompleted
 
-    /// Modifier chords and other apps are not handled.
+    /// Keys without a modifier; the ⌘ shortcuts are in `command`.
     public static func from(keyCode: UInt16, hasCommandModifiers: Bool, isRepeat: Bool) -> Self? {
         guard !hasCommandModifiers else { return nil }
         switch keyCode {
         case VirtualKey.escape: return isRepeat ? nil : .snooze
-        case VirtualKey.delete: return isRepeat ? nil : .clearAll  // Backspace, not forward Delete
+        case VirtualKey.delete: return isRepeat ? nil : .dismissNotification  // Backspace, not forward Delete
         case VirtualKey.up: return .previous
         case VirtualKey.down: return .next
         case VirtualKey.returnKey, VirtualKey.keypadEnter: return isRepeat ? nil : .open
         default: return nil
         }
+    }
+
+    /// ⌘W and ⇧⌘⌫. `latin` is the character of the key on a Latin layout; the caller rules out ⌥ and ⌃.
+    public static func command(keyCode: UInt16, latin: String?, shift: Bool) -> Self? {
+        if keyCode == VirtualKey.delete { return shift ? .clearCompleted : nil }
+        return latin == "w" && !shift ? .hideInbox : nil
     }
 
     /// One-shot keys whose auto-repeat the panel swallows instead of passing it on; arrows repeat.

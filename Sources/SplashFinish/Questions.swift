@@ -127,6 +127,7 @@ private struct QuestionItemView: View {
                         Spacer()
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(readOnly)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     // ⌘1…⌘9 select options without stealing plain digits from text fields.
                     .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command) : nil)
                     .help(index < 9 ? "\(option.label) (⌘\(index + 1))" : option.label)

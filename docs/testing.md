@@ -8,6 +8,36 @@ Three layers of tests. The first runs on every `swift test`; the other two are o
 | End-to-end (`SplashFinishE2ETests`) | real agent programs ask questions through Splash Finish against a mock model server | `SPLASH_FINISH_E2E=1` |
 | Live (`LiveQuestionsTests`, in the same target) | the same question scenarios with real models and your own logins | `SPLASH_FINISH_LIVE=1` |
 
+## Inbox commands
+
+**Hide Inbox** (`⌘W`), **Dismiss Notification** (`Backspace`) and **Clear Completed**
+(`⇧⌘Backspace`) are three separate commands; the README says what each keeps. Focused checks:
+
+```sh
+swift test --filter KeyboardNavigationTests   # keys, and the selection after a removal
+swift test --filter SplashPanelTests          # what the panel takes and what reaches a text field
+swift test --filter InboxCommandTests         # model, delegate, menu, hosted controls and a pending form
+swift test --filter QuestionModelTests        # leaving a question stays an explicit act
+swift test --filter SnoozeWakeTests           # Snooze and wake rules
+python3 -m unittest discover -s Tests -p test_inbox_command_contract.py   # documents and wiring
+Tests/check_packaged_resources.sh             # a debug app in a temporary folder and its resources
+```
+
+`swift test` exits 0 when a filter matches nothing, so read the number of executed tests.
+
+- No window appears and no key is posted to the system: `NSEvent`s go straight to a panel that is
+  never shown, and `AppDelegate.connect` takes a `PanelPresenter` that only records show and hide.
+- Do Not Disturb comes from `AppModel.isFocusActive`, preferences from an isolated `UserDefaults`
+  suite, the inbox from a temporary `SPLASH_FINISH_HOME`. Questions come from a local
+  `QuestionTransport` in a temporary folder, so a test sees any answer or refusal the app sends.
+- Pending questions: every command is checked against an open question, which must stay open, keep
+  its typed text and chosen options, and send nothing until **Submit** or its leave button.
+- Editing: in a focused field `Backspace` must edit the text, and `⌘W` and `⇧⌘Backspace` must
+  leave it alone.
+
+`Tests/check_packaged_resources.sh` builds for this Mac's architecture with ad-hoc signing, runs
+`Tests/test_packaged_resources.py` on that bundle and removes it. It installs and opens nothing.
+
 ## End-to-end suite
 
 ```sh

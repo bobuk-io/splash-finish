@@ -7,9 +7,25 @@ import BobukUpdates
 import OSLog
 import SplashFinishCore
 
+/// How the inbox comes on and off the screen; tests replace it, so they show no window.
+struct PanelPresenter {
+    var isVisible: () -> Bool
+    /// Shows a hidden panel with the keyboard focus.
+    var present: () -> Void
+    /// Keeps a visible panel in front without taking the focus.
+    var raise: () -> Void
+    var hide: () -> Void
+
+    @MainActor static func live(_ panel: NSPanel) -> PanelPresenter {
+        PanelPresenter(isVisible: { panel.isVisible }, present: { panel.makeKeyAndOrderFront(nil) },
+                       raise: { panel.orderFrontRegardless() }, hide: { panel.orderOut(nil) })
+    }
+}
+
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var model: AppModel!
     private var panel: SplashPanel!
+    private var presenter: PanelPresenter!
     private var statusItem: NSStatusItem!
     private var unsnoozeMenuItem: NSMenuItem?
     private var indicatedSnoozeDeadline: Date?
@@ -35,24 +51,14 @@ import SplashFinishCore
             appLock = try FileLock(url: AppPaths.splashFinish().file("app.lock"), nonblocking: true,
                                    busyMessage: Splash.busyMessage)
         } catch { NSApp.terminate(nil); return }
-        model = AppModel()
-        panel = SplashPanel(size: panelSize)
+        let panel = SplashPanel(size: panelSize)
+        connect(model: AppModel(), panel: panel, presenter: .live(panel))
         panel.bindTheme(.splash)
-        panel.onKeyAction = { [weak self] action in self?.handleKey(action) ?? false }
-        panel.contentView = NSHostingView(rootView: PanelView(model: model, theme: .splash,
-            onOpen: { [weak self] event in
-                guard let self else { return }
-                self.model.openSource(event)
-            }, onSize: { [weak self] size in
-                DispatchQueue.main.async { self?.resize(to: size) }
-            }, onSettings: { [weak self] in
-                self?.showSettings()
-            }))
-        model.onChange = { [weak self] reveal in self?.update(reveal: reveal) }
+        panel.contentView = NSHostingView(rootView: inboxView())
         _ = UpdateService.shared
         registerHotkey()
         makeWindows()
-        makeMenu()
+        makeStatusItem()
         HomebrewLaunch.showResultIfRequested(app: .splashFinish, theme: .splash)
         update(reveal: model.revealsAtLaunch)
         model.startMCPHTTPIfEnabled()
@@ -72,6 +78,25 @@ import SplashFinishCore
             MainActor.assumeIsolated { self?.rememberPanelPosition() }
         })
     }
+    /// Joins the model, the panel and its keys. Tests call it with a panel that is never shown.
+    func connect(model: AppModel, panel: SplashPanel, presenter: PanelPresenter) {
+        self.model = model
+        self.panel = panel
+        self.presenter = presenter
+        panel.onKeyAction = { [weak self] action in self?.perform(action) ?? false }
+        model.onChange = { [weak self] reveal in self?.update(reveal: reveal) }
+    }
+    func inboxView() -> PanelView {
+        PanelView(model: model, theme: .splash,
+            onOpen: { [weak self] event in
+                guard let self else { return }
+                self.model.openSource(event)
+            }, onSize: { [weak self] size in
+                DispatchQueue.main.async { self?.resize(to: size) }
+            }, onSettings: { [weak self] in
+                self?.showSettings()
+            })
+    }
     func application(_ application: NSApplication, open urls: [URL]) {
         guard model != nil else { pendingURLs.append(contentsOf: urls); return }
         urls.forEach(handle)
@@ -87,7 +112,7 @@ import SplashFinishCore
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
-    private func handle(_ url: URL) {
+    func handle(_ url: URL) {
         guard url.scheme == DeepLink.scheme else { return }
         switch url.host {
         case "event":
@@ -110,13 +135,13 @@ import SplashFinishCore
     /// The panel keeps the corner the user dragged it to, as long as that corner is
     /// still on a connected screen; otherwise it returns to the active screen.
     private var rememberedPanelCorner: CGPoint? {
-        guard let values = UserDefaults.standard.array(forKey: Self.panelCornerKey) as? [Double], values.count == 2,
+        guard let values = model.defaults.array(forKey: Self.panelCornerKey) as? [Double], values.count == 2,
               values.allSatisfy(\.isFinite) else { return nil }
         return CGPoint(x: values[0], y: values[1])
     }
     private func rememberPanelPosition() {
-        guard !isPlacingPanel, panel.isVisible else { return }
-        UserDefaults.standard.set([Double(panel.frame.minX), Double(panel.frame.maxY)], forKey: Self.panelCornerKey)
+        guard !isPlacingPanel, presenter.isVisible() else { return }
+        model.defaults.set([Double(panel.frame.minX), Double(panel.frame.maxY)], forKey: Self.panelCornerKey)
     }
     private func positionPanel() {
         guard let screen = Screens.underPointer ?? panel.screen else { return }
@@ -166,26 +191,28 @@ import SplashFinishCore
                 }
             }
         }
-        if snoozed || (!reveal && count == 0) { panel.orderOut(nil) }
+        if snoozed || (!reveal && count == 0) { presenter.hide() }
         else if reveal {
-            if !panel.isVisible {
+            if !presenter.isVisible() {
                 positionPanel()
                 // A newly presented panel takes keyboard focus. Keep it a
                 // nonactivating panel so hiding it returns to the previous app.
-                panel.makeKeyAndOrderFront(nil)
+                presenter.present()
             } else {
                 // A new notification in an already visible panel must not steal
                 // focus back from an app the user deliberately switched to.
-                panel.orderFrontRegardless()
+                presenter.raise()
             }
             NSAccessibility.post(element: panel as Any, notification: .layoutChanged)
         }
     }
-    private func handleKey(_ action: PanelKeyAction) -> Bool {
+    private func perform(_ action: PanelKeyAction) -> Bool {
         if action == .open, let event = model.selectedEvent, model.questionID(for: event) != nil { return false }
         switch action {
         case .snooze: model.snooze()
-        case .clearAll: model.clear()
+        case .hideInbox: hideInbox()
+        case .dismissNotification: model.dismissSelected()
+        case .clearCompleted: model.clearCompleted()
         case .previous: model.moveSelection(-1)
         case .next: model.moveSelection(1)
         case .open:
@@ -202,6 +229,11 @@ import SplashFinishCore
         menu.addItem(entry)
         return entry
     }
+    private func menuItem(_ command: InboxCommand, _ selector: Selector, in menu: NSMenu) {
+        let entry = menuItem(command.title, selector, command.key, command.modifiers, in: menu)
+        entry.toolTip = command.hint.help
+        entry.setAccessibilityHelp(command.hint.accessibilityDescription)
+    }
     private static let statusImage = makeStatusImage(snoozed: false)
     private static let snoozedStatusImage = makeStatusImage(snoozed: true)
 
@@ -217,15 +249,19 @@ import SplashFinishCore
         return image
     }
 
-    private func makeMenu() {
+    private func makeStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = Self.statusImage
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.toolTip = "Splash Finish"
         statusItem.button?.setAccessibilityLabel("Splash Finish notifications")
+        statusItem.menu = makeMenu(updateTitle: UpdateService.shared.menuTitle)
+    }
+    func makeMenu(updateTitle: String?) -> NSMenu {
         let menu = NSMenu()
         // The same shortcut is registered globally below; the menu item keeps it discoverable.
         menuItem("Show Inbox", #selector(showInbox), "s", [.command, .option], in: menu)
+        menuItem(.hide, #selector(hideInbox), in: menu)
         let snoozeMenu = NSMenu()
         for (title, seconds) in [("15 Minutes", 15.0 * 60), ("1 Hour", 3600.0)] {
             let entry = menuItem(title, #selector(snoozeFor(_:)), in: snoozeMenu)
@@ -238,22 +274,31 @@ import SplashFinishCore
         let unsnoozeItem = menuItem("Unsnooze", #selector(unsnooze), in: menu)
         unsnoozeItem.isEnabled = false
         unsnoozeMenuItem = unsnoozeItem
-        menuItem("Clear All Notifications", #selector(clear), "w", in: menu)
+        menu.addItem(.separator())
+        menuItem(.dismiss, #selector(dismissNotification), in: menu)
+        menuItem(.clearCompleted, #selector(clearCompleted), in: menu)
         menu.addItem(.separator())
         menuItem("Send Test Notification", #selector(testNotification), "t", in: menu)
         menuItem("Settings…", #selector(showSettings), ",", in: menu)
         menuItem("Integrations…", #selector(showIntegrations), "i", in: menu)
         menu.addItem(.separator())
-        if let title = UpdateService.shared.menuTitle {
-            menuItem(title, #selector(checkForUpdates), in: menu)
+        if let updateTitle {
+            menuItem(updateTitle, #selector(checkForUpdates), in: menu)
         }
         menuItem("About Splash Finish", #selector(about), in: menu)
         menuItem("Quit Splash Finish", #selector(quit), "q", in: menu)
-        statusItem.menu = menu
+        return menu
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(unsnooze) || model.isSnoozed
+        switch menuItem.action {
+        case #selector(unsnooze): model.isSnoozed
+        case #selector(hideInbox): presenter.isVisible()
+        // The selection is on the screen only while the panel is.
+        case #selector(dismissNotification): presenter.isVisible() && model.canDismissSelected
+        case #selector(clearCompleted): model.canClearCompleted
+        default: true
+        }
     }
 
     @objc private func unsnooze() { model.unsnooze() }
@@ -266,7 +311,10 @@ import SplashFinishCore
         let now = Date()
         model.snooze(until: now.addingTimeInterval(Snooze.untilTomorrowMorning(now: now)))
     }
-    @objc private func clear() { model.clear() }
+    /// Only takes the panel off the screen: the inbox, open questions and Snooze stay as they are.
+    @objc private func hideInbox() { presenter.hide() }
+    @objc private func dismissNotification() { model.dismissSelected() }
+    @objc private func clearCompleted() { model.clearCompleted() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func testNotification() {
         model.receive(AgentEvent(task: UUID().uuidString, agent: "Splash Finish", status: .done,

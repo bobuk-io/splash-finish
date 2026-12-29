@@ -80,7 +80,7 @@ extension ChromeStyle {
                     get: { model.respectFocus },
                     set: { value in
                         model.respectFocus = value
-                        UserDefaults.standard.set(value, forKey: "respectFocus")
+                        model.defaults.set(value, forKey: "respectFocus")
                     }
                 ))
             }

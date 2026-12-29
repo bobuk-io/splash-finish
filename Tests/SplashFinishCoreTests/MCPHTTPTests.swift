@@ -202,7 +202,7 @@ final class MCPHTTPTests: XCTestCase {
         request.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json",
                                "Accept": "application/json", "Mcp-Session-Id": session],
                      body: try JSONSerialization.data(withJSONObject: askChoice(id: 1)))
-        XCTAssertTrue(waitUntil { app.connections == 1 })
+        XCTAssertTrue(waitUntil { app.openedCards == 1 })
         usleep(200_000)
         request.close()
         wait(for: [sawClosed], timeout: 10)
@@ -224,7 +224,7 @@ final class MCPHTTPTests: XCTestCase {
         waiting.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json",
                                "Accept": "application/json, text/event-stream", "Mcp-Session-Id": session],
                      body: try JSONSerialization.data(withJSONObject: askChoice(id: 7)))
-        XCTAssertTrue(waitUntil { app.connections == 1 })
+        XCTAssertTrue(waitUntil { app.openedCards == 1 })
         let cancelled = post(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 7, "reason": "user"]],
                              token: token, session: session)
         XCTAssertEqual(cancelled?.status, 202)
@@ -264,7 +264,7 @@ final class MCPHTTPTests: XCTestCase {
         defer { waiting.close() }
         waiting.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json", "Accept": "application/json"],
                      body: try JSONSerialization.data(withJSONObject: askChoice(id: 1)))
-        XCTAssertTrue(waitUntil { app.connections == 1 })
+        XCTAssertTrue(waitUntil { app.openedCards == 1 })
         server.stop()
         wait(for: [sawClosed], timeout: 10)
         XCTAssertNil(waiting.readAll(timeout: 3).flatMap { json($0.body)?["result"] })
@@ -282,7 +282,7 @@ final class MCPHTTPTests: XCTestCase {
         waiting.send(headers: ["Authorization": "Bearer \(token)", "Content-Type": "application/json",
                                "Accept": "application/json", "Mcp-Session-Id": session],
                      body: try JSONSerialization.data(withJSONObject: askChoice(id: 1)))
-        XCTAssertTrue(waitUntil { app.connections == 1 })
+        XCTAssertTrue(waitUntil { app.openedCards == 1 })
         let delete = try XCTUnwrap(RawHTTPRequest(port: server.port))
         delete.send(method: "DELETE", headers: ["Authorization": "Bearer \(token)", "Mcp-Session-Id": session], body: Data())
         XCTAssertEqual(delete.readAll()?.status, 204)

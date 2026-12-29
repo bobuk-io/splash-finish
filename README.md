@@ -60,7 +60,17 @@ Standalone copies keep **Check for Updates…** and Sparkle updates from `https:
 The three bars in your menu bar are Splash Finish. One floating panel is shared by all agents:
 
 - **Needs attention** appears above **Completed**. A new result expands the same window; a long list scrolls.
-- **×** dismisses one notification. **Clear all** clears the list and hides the panel. Right-click a row to open its source, copy its text, or dismiss it.
+- Three separate actions tidy up. Each is in the menu bar menu with the same name and shortcut:
+
+  | Action | Shortcut | What it does |
+  |---|---|---|
+  | **Hide Inbox** | `⌘W` | Only takes the panel off the screen. Notifications, the selected row, open questions, answers you have typed or chosen, and Snooze all stay as they are. |
+  | **Dismiss Notification** | `Backspace` | Removes the selected notification, whether it needs attention or is completed. **×** on a row and **Dismiss Notification** in its right-click menu do the same for that row. |
+  | **Clear Completed** | `⇧⌘Backspace` | Removes completed notifications only. Requests for attention and questions stay. The **Clear Completed** button does the same. |
+
+- None of the three answers, skips or closes a pending question: **Dismiss Notification** is unavailable while a question is selected, and only the question's own buttons (**Submit**, **Answer in …**, **Skip**) end it. After a removal the selection moves to the row that took its place, or to the one before it at the end of the list. When nothing is left, the panel hides.
+- While you type in a text field, `Backspace` edits the text, and `⌘C`, `⌘V`, `⌘X`, `⌘A` and `⌘Z` work as usual. `⌘W` and `⇧⌘Backspace` keep their inbox meaning there and leave your text alone. Outside a field, a held key acts once.
+- Right-click a row to open its source, copy its text, or dismiss it.
 - Drag the panel anywhere; it reappears where you left it as long as that screen is still connected.
 - **Snooze** on the panel, `Esc`, and `splash-finish snooze` hide the panel until a new notification arrives or 15 minutes pass, whichever comes first. An identical repeat does not wake it.
 - The menu bar's **15 minutes**, **1 hour**, and **until tomorrow morning** (8:00 a.m. local time) options keep the panel hidden until the selected deadline, even if the inbox is empty or the app restarts. New notifications still collect and update the menu bar count. **Show Inbox**, `⌥⌘S`, and `splash-finish show` cancel either kind of snooze.
@@ -68,13 +78,13 @@ The three bars in your menu bar are Splash Finish. One floating panel is shared 
 - Click a row to return to its source when possible. A supplied session link, such as `agterm://session/<UUID>`, is preferred; Rex session/block IDs, Orca terminal/workspace coordinates and WezTerm pane IDs are captured when available. In Orca, a click switches to the original project, terminal tab and split pane via its CLI. A successful exact transition (source link, Rex pane, Orca terminal or WezTerm pane), whether by `Return`, the card or its arrow, dismisses that notification; if it was the last one, the panel hides. If exact navigation fails, the card stays and Splash Finish may activate the originating app; it never chooses another Orca project or launches a replacement agent. Other terminals do not guarantee the original tab or window can be selected.
 - Notification titles/details support inline Markdown: **bold**, *italic*, ~~strikethrough~~, `code`, and `[links](https://example.com)`. Web links open in the browser without dismissing the notification; other card clicks still return to the agent. Markdown is parsed before preview clipping, so long destinations do not leak into the label. Block layouts (headings, tables, lists) and images are not rendered.
 - The inbox keeps at most the 200 most recent notifications; when it overflows, the oldest entries are dropped even if they were asking for attention.
-- Use the menu bar to reopen the inbox, snooze, send a test notification, or open **Settings…** (`⌘,`). Settings holds the **Light / Dark** appearance switch, **Start at Login**, **Respect Do Not Disturb**, and buttons to install or uninstall agent skills. The panel stays dark until you choose Light. **Respect Do Not Disturb** hides automatic reveals, including the one at launch, while macOS Focus is on; events still land in the inbox and update the badge, and an explicit `show` always opens it. When the panel appears, it takes keyboard focus: `Esc` snoozes, `Backspace` (or `⌘W`) clears all, `↑` / `↓` select a notification, and `Return` opens its source. A new notification in an already-visible panel does not steal focus back if you switched away.
+- Use the menu bar to reopen the inbox, snooze, send a test notification, or open **Settings…** (`⌘,`). Settings holds the **Light / Dark** appearance switch, **Start at Login**, **Respect Do Not Disturb**, and buttons to install or uninstall agent skills. The panel stays dark until you choose Light. **Respect Do Not Disturb** hides automatic reveals, including the one at launch, while macOS Focus is on; events still land in the inbox and update the badge, and an explicit `show` always opens it. When the panel appears, it takes keyboard focus: `Esc` snoozes, `⌘W` hides the inbox, `Backspace` dismisses the selected notification, `⇧⌘Backspace` clears completed ones, `↑` / `↓` select a notification, and `Return` opens its source. A new notification in an already-visible panel does not steal focus back if you switched away.
 - `⌥⌘S` opens the inbox from anywhere, even when Splash Finish is not the active app.
 
 ```sh
 splash-finish show
 splash-finish snooze
-splash-finish clear
+splash-finish clear              # everything except pending questions
 splash-finish status             # short summary of the local inbox
 splash-finish status --raw       # full inbox state as JSON
 splash-finish doctor             # integration status, repair hints and last event
@@ -177,7 +187,7 @@ The installer preserves unrelated hooks/settings, rejects unmanaged files and sy
 
 ### Answering questions in Splash Finish
 
-Questions with choices from pi, Claude Code, Codex (`request_user_input_async`) and MCP clients (`ask_choice`) open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze keeps a pending card; Clear all keeps pending questions.
+Questions with choices from pi, Claude Code, Codex (`request_user_input_async`) and MCP clients (`ask_choice`) open as a card in the inbox. Every client uses the same form: the header reads `<CLIENT> / <PROJECT>`, each question shows its options with their descriptions, single or multiple choice, and a field for your own answer when the client takes one. Note fields appear only for pi. In the card, `⌘1`…`⌘9` toggle options and `⌘Return` submits; plain digits keep working inside the text fields. Snooze, **Hide Inbox** and **Clear Completed** keep a pending card, and so does `splash-finish clear`.
 
 The leave button closes the card without answering and leaves the question to the client: **Answer in pi**, **Answer in terminal** (Claude Code), **Answer in Codex**, or **Skip** for MCP clients. If the app is unavailable or a form is unsupported, the client asks as it always does.
 

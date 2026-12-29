@@ -26,13 +26,16 @@ private struct AgeText: View {
     }
 }
 
-private struct NotificationRow: View {
+struct NotificationRow: View {
     let event: AgentEvent
     let onOpen: () -> Void
     let onDismiss: () -> Void
     let selected: Bool
     let tokens: ThemeTokens
     let palette: PickerPalette
+    /// Only for tests: a Button takes the focus only with Keyboard navigation on in System Settings.
+    var focusOverride: Bool?
+    @FocusState private var focused: Bool
     @State private var hovered = false
     private var sourceAction: String {
         if event.source?.url != nil { return "Open source session" }
@@ -45,9 +48,28 @@ private struct NotificationRow: View {
         return "Source unavailable"
     }
     var body: some View {
+        // The kit's row: selection fills it, the keyboard focus outlines it.
+        PickerRow(selected: selected, focused: focusOverride ?? focused, palette: palette) {
+            content.padding(.horizontal, 4 - PickerMetrics.rowInset)
+        }
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? tokens.lineColor.opacity(0.6) : .clear))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .contextMenu {
+                Button("Open Source", action: onOpen)
+                Button("Copy Text") {
+                    let text = [MessageText.plain(event.title), MessageText.plain(event.detail)]
+                        .filter { !$0.isEmpty }.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                Divider()
+                Button(InboxCommand.dismiss.title, action: onDismiss)
+            }
+    }
+    private var content: some View {
         let muted = tokens.mutedColor
         let ink = tokens.inkColor
-        HStack(alignment: .top, spacing: 9) {
+        return HStack(alignment: .top, spacing: 9) {
             // Links, source navigation and dismiss have separate hit targets.
             HStack(alignment: .top, spacing: 14) {
                 VStack(spacing: 8) {
@@ -91,28 +113,15 @@ private struct NotificationRow: View {
             .background {
                 Button(action: onOpen) { Color.clear.contentShape(.rect) }
                     .buttonStyle(.plain)
+                    .focused($focused).focusEffectDisabled()
                     .accessibilityLabel("\(sourceAction): \(event.agent), \(MessageText.plain(event.title, limit: 160))")
             }
             .onHover { hovered = $0 }
             .help("\(sourceAction) · \(MessageText.plain(event.title)) · \(event.date.formatted(date: .abbreviated, time: .shortened))")
             GlyphButton(.close, label: "Dismiss \(event.agent): \(MessageText.plain(event.title, limit: 160))",
-                        help: "Dismiss notification", palette: palette, size: 24, action: onDismiss)
+                        help: InboxCommand.dismiss.title, palette: palette, size: 24, action: onDismiss)
                 .padding(.top, 22)
-        }.padding(.horizontal, 4)
-            .background(selected ? tokens.selectionColor : (hovered ? ink.opacity(0.035) : .clear), in: .rect(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? tokens.lineColor.opacity(0.6) : .clear))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .contextMenu {
-                Button("Open Source", action: onOpen)
-                Button("Copy Text") {
-                    let text = [MessageText.plain(event.title), MessageText.plain(event.detail)]
-                        .filter { !$0.isEmpty }.joined(separator: "\n")
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-                Divider()
-                Button("Dismiss Notification", action: onDismiss)
-            }
+        }
     }
 }
 
@@ -232,9 +241,13 @@ struct InboxList<Content: View>: View {
                     .keyboardShortcut(.cancelAction)
                     .help("Hide for 15 minutes; new events still collect · Esc")
                 Spacer()
-                Button("Clear all", action: model.clear)
-                    .buttonStyle(QuietButtonStyle(palette: palette, height: 33)).keyboardShortcut("w", modifiers: .command)
-                    .help("Clear notifications; pending questions remain · Backspace or ⌘W")
+                // `SplashPanel` owns the key: SwiftUI would repeat a held one.
+                let clear = InboxCommand.clearCompleted
+                Button(clear.title, action: model.clearCompleted)
+                    .buttonStyle(QuietButtonStyle(palette: palette, height: 33, role: clear.hint.role))
+                    .disabled(!model.canClearCompleted)
+                    .help(clear.hint.help ?? clear.title)
+                    .accessibilityLabel(clear.title).accessibilityHint(clear.hint.accessibilityDescription)
             }.padding(.top, 17)
             if let message = model.message {
                 HStack(alignment: .center, spacing: 8) {
@@ -263,8 +276,11 @@ struct InboxList<Content: View>: View {
             .transaction { $0.animation = nil }
     }
     private var footerHints: [ShortcutHint] {
-        if model.items.isEmpty { return [.init("⌥⌘S", "opens this inbox from anywhere")] }
-        return [.init("↑↓", "select"), .init("⏎", "open"), .init("⌫", "clear all"),
-                .init("esc", "snooze 15 min")]
+        if model.items.isEmpty { return [.init("⌥⌘S", "opens this inbox from anywhere"), InboxCommand.hide.hint] }
+        var hints: [ShortcutHint] = [.init("↑↓", "select"), .init("⏎", "open")]
+        if model.canDismissSelected { hints.append(InboxCommand.dismiss.hint) }
+        hints += [InboxCommand.hide.hint, .init("esc", "snooze 15 min")]
+        if model.canClearCompleted { hints.append(InboxCommand.clearCompleted.hint) }
+        return hints
     }
 }

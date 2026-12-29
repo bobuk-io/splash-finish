@@ -119,6 +119,11 @@ public struct Inbox: Codable, Equatable, Sendable {
         items.removeAll { !keep.contains($0.key) }
         cancelShortSnoozeIfEmpty()
     }
+    /// Drops finished work only; attention entries and questions stay.
+    public mutating func clearCompleted() {
+        items.removeAll { $0.status == .done }
+        cancelShortSnoozeIfEmpty()
+    }
     /// Question placeholders of every client are tied to ephemeral sockets and are stale after a restart.
     public mutating func discardQuestionPlaceholders() {
         items.removeAll { $0.status == .attention && $0.task.hasPrefix(QuestionTask.prefix) }

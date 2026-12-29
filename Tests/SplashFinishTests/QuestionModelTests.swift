@@ -48,7 +48,7 @@ final class QuestionModelTests: XCTestCase {
         XCTAssertEqual(((encoded["answers"] as? [String: Any])?["q0"] as? [String: Any])?["values"] as? [String], ["0"])
     }
 
-    /// "Answer in terminal" and dismissing the card must release the hook even when the way
+    /// "Answer in terminal" must release the hook even when the way
     /// back to Rex fails (Remote Control off, several clients, a failing CLI) or never answers.
     @MainActor func testLeavingARexQuestionReleasesTheClientWhateverNavigationDoes() throws {
         _ = NSApplication.shared
@@ -80,7 +80,10 @@ final class QuestionModelTests: XCTestCase {
             while model.questions.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
             let card = try XCTUnwrap(model.attention.first { model.questionID(for: $0) != nil })
             XCTAssertEqual(card.source?.rex, rex)
-            if index == 1 { model.dismiss(card) } else { model.leaveQuestion(id: try XCTUnwrap(model.questionID(for: card))) }
+            // Dismissing is for ordinary notifications: it never leaves a question.
+            model.dismiss(card)
+            XCTAssertTrue(navigated.isEmpty)
+            model.leaveQuestion(id: try XCTUnwrap(model.questionID(for: card)))
             wait(for: [finished], timeout: 5)
             XCTAssertEqual(outcome, .declined, "the hook prints {} and Claude asks in the terminal")
             XCTAssertEqual(navigated.map(\.source?.rex), [rex], "Splash Finish still tries to return to Rex")

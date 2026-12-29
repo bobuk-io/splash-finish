@@ -21,7 +21,9 @@ form from a client that cannot take multiple choice is refused rather than shown
 choices the client would lose.
 
 Keys: `⌘1`…`⌘9` toggle options, `⌘Return` submits. Plain digits keep working in the
-text fields. Snooze keeps a pending card; **Clear all** keeps pending questions.
+text fields. Snooze keeps a pending card, and so do **Hide Inbox** (`⌘W`, which also keeps a
+half-filled form), **Clear Completed** (`⇧⌘Backspace`) and `splash-finish clear`.
+**Dismiss Notification** (`Backspace`) does nothing while a question is selected.
 
 ## Leaving a question to the client
 

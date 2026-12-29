@@ -11,6 +11,7 @@ final class WatchingQuestionApp: @unchecked Sendable {
     private let lock = NSLock()
     private var seen = Set<String>()
     private var stopped = false
+    private var opened = 0
     private var finished = 0
     /// What each card saw after the script: "closed", "result", "eof" and so on.
     private(set) var cards = [[String: Any]]()
@@ -24,7 +25,11 @@ final class WatchingQuestionApp: @unchecked Sendable {
     deinit { stop() }
     func stop() { lock.lock(); stopped = true; lock.unlock() }
 
+    /// Sockets seen in the folder, before the app connects to them.
     var connections: Int { lock.lock(); defer { lock.unlock() }; return seen.count }
+    /// Cards whose form has arrived. Wait for this before a cancel: an earlier one ends the call
+    /// with no card, so there is nothing to close.
+    var openedCards: Int { lock.lock(); defer { lock.unlock() }; return opened }
     var finishedCards: Int { lock.lock(); defer { lock.unlock() }; return finished }
 
     private func watch() {
@@ -49,7 +54,10 @@ final class WatchingQuestionApp: @unchecked Sendable {
             usleep(10_000)
         }
         guard let connection else { return }
-        if let form = connection.readObject() { script(form, connection) }
+        if let form = connection.readObject() {
+            lock.lock(); opened += 1; lock.unlock()
+            script(form, connection)
+        }
         connection.close()
         lock.lock(); finished += 1; lock.unlock()
     }
@@ -379,7 +387,7 @@ final class MCPServerTests: XCTestCase {
         startServer()
         _ = client.initialize()
         client.send(askChoice(id: 5, progressToken: "t"))
-        XCTAssertTrue(waitUntil { app.connections == 1 })
+        XCTAssertTrue(waitUntil { app.openedCards == 1 })
         client.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 5, "reason": "user"]])
         wait(for: [sawClosed], timeout: 10)
         client.send(["jsonrpc": "2.0", "id": 6, "method": "ping"])
@@ -400,7 +408,7 @@ final class MCPServerTests: XCTestCase {
         _ = client.initialize()
         client.send(askChoice(id: 1))
         client.send(askChoice(id: 2))
-        XCTAssertTrue(waitUntil { app.connections == 2 })
+        XCTAssertTrue(waitUntil { app.openedCards == 2 })
         // Give both cards time to receive their form.
         XCTAssertTrue(waitUntil { self.server.session.pendingCalls == 2 })
         usleep(200_000)

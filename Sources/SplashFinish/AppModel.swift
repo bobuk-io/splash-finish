@@ -18,12 +18,17 @@ import SplashFinishCore
     var maxListHeight: CGFloat = 420
     @ObservationIgnored var onChange: ((Bool) -> Void)?
     @ObservationIgnored private let state: StateFile
+    @ObservationIgnored let defaults: UserDefaults
+    /// Do Not Disturb of this Mac; tests replace it.
+    @ObservationIgnored var isFocusActive: () -> Bool = { FocusStatus.isDoNotDisturbActive() }
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var timerDeadline: Date?
     @ObservationIgnored private var persistTimer: Timer?
     @ObservationIgnored private let logger = Logger(subsystem: Splash.bundleID, category: "inbox")
 
-    init(stateURL: URL? = nil) {
+    init(stateURL: URL? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        respectFocus = defaults.object(forKey: "respectFocus") as? Bool ?? true
         let stateURL = stateURL ?? AppPaths.splashFinish().state
         state = StateFile(url: stateURL)
         do { inbox = try state.load() }
@@ -73,14 +78,14 @@ import SplashFinishCore
             persist(); scheduleWake(); onChange?(shouldReveal(received || (woke && !inbox.items.isEmpty)))
         } catch { report(error) }
     }
-    var respectFocus = UserDefaults.standard.object(forKey: "respectFocus") as? Bool ?? true
+    var respectFocus: Bool
     @ObservationIgnored private var focusCache: (checked: Date, active: Bool)?
     /// While Do Not Disturb is on the event still lands in the inbox and updates the
     /// badge, but the panel does not open until the user asks for it.
     private func shouldReveal(_ received: Bool) -> Bool {
         guard received, respectFocus else { return received }
         if let cache = focusCache, Date().timeIntervalSince(cache.checked) < 5 { return !cache.active }
-        let active = FocusStatus.isDoNotDisturbActive()
+        let active = isFocusActive()
         focusCache = (Date(), active)
         return !active
     }
@@ -235,12 +240,26 @@ import SplashFinishCore
     }
     /// Footer notices describe the last thing that went wrong. Any deliberate
     /// action on the inbox starts afresh instead of leaving an old error on screen.
+    /// Removes one ordinary notification. A pending question stays: only its own button leaves it.
     func dismiss(_ event: AgentEvent) {
+        guard questionID(for: event) == nil else { return }
         message = nil
-        if let id = questionID(for: event) { leaveQuestion(id: id); return }
         inbox.dismiss(key: event.key); selection.reconcile(keys: orderedKeys)
         persist(); scheduleWake(); onChange?(false)
     }
+    var canDismissSelected: Bool { selectedEvent.map { questionID(for: $0) == nil } ?? false }
+    func dismissSelected() {
+        guard let event = selectedEvent else { return }
+        dismiss(event)
+    }
+    var canClearCompleted: Bool { !completed.isEmpty }
+    func clearCompleted() {
+        guard canClearCompleted else { return }
+        message = nil
+        inbox.clearCompleted(); selection.reconcile(keys: orderedKeys)
+        persist(); scheduleWake(); onChange?(false)
+    }
+    /// `splash-finish clear` and its link: everything but pending questions.
     func clear() {
         message = nil
         // Pending questions remain visible: clearing a notification must not strand an agent.
@@ -285,10 +304,10 @@ import SplashFinishCore
     private(set) var mcpHTTPURL: String?
     private(set) var mcpHTTPError: String?
     /// Off until the person turns it on in Integrations.
-    var mcpHTTPEnabled: Bool { UserDefaults.standard.bool(forKey: Self.mcpHTTPKey) }
+    var mcpHTTPEnabled: Bool { defaults.bool(forKey: Self.mcpHTTPKey) }
 
     func setMCPHTTP(enabled: Bool) {
-        UserDefaults.standard.set(enabled, forKey: Self.mcpHTTPKey)
+        defaults.set(enabled, forKey: Self.mcpHTTPKey)
         if enabled { startMCPHTTP() } else { stopMCPHTTP() }
     }
     func startMCPHTTPIfEnabled() { if mcpHTTPEnabled { startMCPHTTP() } }
