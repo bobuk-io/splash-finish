@@ -42,7 +42,10 @@ MOCK
 cat > "$BIN/xcrun" <<'MOCK'
 #!/usr/bin/env bash
 echo "xcrun $*" >> "$STATE/calls.log"
-[[ "$*" != notarytool\ submit* ]] || echo '{"status":"Accepted","id":"test"}'
+case "$*" in
+  notarytool\ submit*) echo '{"id":"test"}' ;;
+  notarytool\ wait*) echo '{"status":"Accepted","id":"test"}' ;;
+esac
 MOCK
 cat > "$BIN/lipo" <<'MOCK'
 #!/usr/bin/env bash
@@ -123,7 +126,7 @@ run Scripts/release.sh || fail 'release.sh'
 grep -q '^RELEASE_READY: ' "$STATE/out" && grep -q '^INSTALLED_AND_RUNNING: ' "$STATE/out" || fail 'release.sh is not ready'
 in_order '--scratch-path [^ ]*/app/.build .* resolve --force-resolved-versions$' '/app/.build/release-tests .* resolve --force-resolved-versions$' \
   '^security ' '^xcrun notarytool history' "^build uses $A locked=true arm64\$" "^build uses $A locked=true x86_64\$" '^codesign --force' \
-  '^xcrun notarytool submit' '^open '
+  '^xcrun notarytool submit' '^xcrun notarytool wait' '^open '
 grep -q "^test uses $A locked=true" "$STATE/calls.log" || fail 'release.sh did not test A'
 grep -q '^swift test --scratch-path [^ ]*/release-tests --force-resolved-versions$\|^swift test --scratch-path [^ ]*/release-tests --force-resolved-versions --no-parallel$' "$STATE/calls.log" \
   || fail 'the release tests are not locked'

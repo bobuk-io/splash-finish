@@ -162,34 +162,34 @@ struct QuestionView: View {
     @State private var drafts: [String: AnswerDraft] = [:]
     private var canSubmit: Bool { question.questions.allSatisfy { drafts[$0.id]?.hasAnswer == true } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(question.header).font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text(question.kind.via.uppercased()).font(.system(size: 9, design: .monospaced)).foregroundStyle(tokens.mutedColor)
+        ThemedSection(tokens: tokens) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(question.header).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(question.kind.via.uppercased()).font(.system(size: 9, design: .monospaced)).foregroundStyle(tokens.mutedColor)
+                }
+                if let title = question.title, !title.isEmpty { Text(title).font(.headline) }
+                ForEach(question.questions) { item in
+                    QuestionItemView(question: item, form: question, tokens: tokens, readOnly: readOnly,
+                                     draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
+                    if item.id != question.questions.last?.id { Rectangle().fill(tokens.strokeColor).frame(height: 1) }
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(tokens.dangerColor).fixedSize(horizontal: false, vertical: true) }
+                if readOnly {
+                    Text("Read-only: Splash Finish found no `codex` command to answer through.")
+                        .font(.caption).foregroundStyle(tokens.mutedColor).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button(question.kind.leaveLabel, action: leave)
+                        .buttonStyle(QuietButtonStyle(palette: palette, height: 28))
+                        .help(question.kind.leaveHelp)
+                    Spacer()
+                    if !readOnly { submitButton }
+                }
             }
-            if let title = question.title, !title.isEmpty { Text(title).font(.headline) }
-            ForEach(question.questions) { item in
-                QuestionItemView(question: item, form: question, tokens: tokens, readOnly: readOnly,
-                                 draft: Binding(get: { drafts[item.id] ?? AnswerDraft() }, set: { drafts[item.id] = $0 }))
-                if item.id != question.questions.last?.id { Rectangle().fill(tokens.strokeColor).frame(height: 1) }
-            }
-            if let error { Text(error).font(.caption).foregroundStyle(tokens.dangerColor).fixedSize(horizontal: false, vertical: true) }
-            if readOnly {
-                Text("Read-only: Splash Finish found no `codex` command to answer through.")
-                    .font(.caption).foregroundStyle(tokens.mutedColor).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Button(question.kind.leaveLabel, action: leave)
-                    .buttonStyle(QuietButtonStyle(palette: palette, height: 28))
-                    .help(question.kind.leaveHelp)
-                Spacer()
-                if !readOnly { submitButton }
-            }
-        }.padding(12)
-            .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
+        }
     }
     private var submitButton: some View {
                 Button(submitting ? "Submitting…" : "Submit") {

@@ -32,10 +32,33 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# notary <output file> <notarytool command> [arguments]: one request to Apple's notary service.
+# A network error or an overloaded server (a timeout, HTTP 429 or 5xx) is tried again, up to
+# RELEASE_NOTARY_ATTEMPTS times; any other error, like a rejected login, fails at once.
+NOTARY_ATTEMPTS=${RELEASE_NOTARY_ATTEMPTS:-10} NOTARY_PAUSE=${RELEASE_NOTARY_PAUSE:-15}
+NOTARY_TRANSIENT='NSURLErrorDomain Code=-(1001|1003|1004|1005|1006|1009|1200) '
+NOTARY_TRANSIENT+='|HTTPClientError\.(connectTimeout|readTimeout|deadlineExceeded|remoteConnectionClosed)'
+NOTARY_TRANSIENT+='|(HTTP status code: |statusCode: (Optional\()?)(429|5[0-9][0-9])|temporary gateway timeout'
+notary() {
+  local out=$1 command=$2 err="$WORK/notarytool.err" attempt
+  shift 2
+  for ((attempt = 1; ; attempt++)); do
+    if xcrun notarytool "$command" --keychain-profile "$NOTARY_PROFILE" "$@" >"$out" 2>"$err"; then return 0; fi
+    if ! grep -Eq "$NOTARY_TRANSIENT" "$err" "$out"; then cat "$err" "$out" >&2; return 1; fi
+    if ((attempt >= NOTARY_ATTEMPTS)); then
+      cat "$err" "$out" >&2
+      note "Apple did not answer notarytool $command in $attempt attempts." >&2
+      return 1
+    fi
+    note "Apple did not answer notarytool $command (attempt $attempt of $NOTARY_ATTEMPTS); again in $NOTARY_PAUSE s."
+    sleep "$NOTARY_PAUSE"
+  done
+}
+
 stage "Preflight: $APP_NAME $MARKETING_VERSION ($BUILD_NUMBER)"
 signing_summary
 # Credentials stay inside Keychain; check them before an expensive build.
-xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --output-format json >/dev/null \
+notary "$WORK/history.json" history --output-format json \
   || die "notarytool cannot use the Keychain profile $NOTARY_PROFILE."
 if [[ -n "$GITHUB_REPO" || -n "$SPARKLE_ACCOUNT" ]]; then
   [[ -f "$NOTES" ]] || die "Write the release notes $NOTES first."
@@ -86,12 +109,19 @@ swift "$KIT/check_privacy.swift" "$APP_BUNDLE"
 
 stage "Notarize (Apple)"
 /usr/bin/ditto --norsrc -c -k --keepParent "$APP_BUNDLE" "$WORK/Notarize.zip"
-xcrun notarytool submit "$WORK/Notarize.zip" --keychain-profile "$NOTARY_PROFILE" \
-  --wait --output-format json >"$DIST/notarization.json"
-STATUS=$(/usr/bin/plutil -extract status raw -o - "$DIST/notarization.json")
+# Submit and wait apart: a request that times out while Apple works is asked again about the same
+# submission. dist/notarization.json keeps its ID until the answer replaces it.
+notary "$DIST/notarization.json" submit "$WORK/Notarize.zip" --output-format json \
+  || die "Cannot submit $APP_NAME for notarization."
+SUBMISSION=$(/usr/bin/plutil -extract id raw -o - "$DIST/notarization.json") \
+  || die "notarytool submit gave no submission ID; see dist/notarization.json."
+note "Notary submission: $SUBMISSION"
+notary "$WORK/wait.json" wait "$SUBMISSION" --output-format json \
+  || die "No answer about the notary submission $SUBMISSION."
+mv "$WORK/wait.json" "$DIST/notarization.json"
+STATUS=$(/usr/bin/plutil -extract status raw -o - "$DIST/notarization.json") || STATUS="no status"
 if [[ "$STATUS" != "Accepted" ]]; then
-  SUBMISSION=$(/usr/bin/plutil -extract id raw -o - "$DIST/notarization.json")
-  xcrun notarytool log "$SUBMISSION" --keychain-profile "$NOTARY_PROFILE" >"$DIST/notarization-log.json" || true
+  notary "$DIST/notarization-log.json" log "$SUBMISSION" || true
   die "Notarization was not accepted ($STATUS). See dist/notarization-log.json."
 fi
 

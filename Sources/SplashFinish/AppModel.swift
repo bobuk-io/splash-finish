@@ -24,7 +24,7 @@ import SplashFinishCore
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var timerDeadline: Date?
     @ObservationIgnored private var persistTimer: Timer?
-    @ObservationIgnored private let logger = Logger(subsystem: Splash.bundleID, category: "inbox")
+    @ObservationIgnored private let logger = BobukLog.logger("inbox", subsystem: Splash.bundleID)
 
     init(stateURL: URL? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults

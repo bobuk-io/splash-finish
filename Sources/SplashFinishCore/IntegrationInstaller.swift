@@ -155,14 +155,13 @@ public struct IntegrationInstaller {
         }
         return false
     }
-    private func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     private func hookCommand(_ agent: AgentKind) -> String {
-        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(quote(executable)) hook \(agent.rawValue) \(marker); fi"
+        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(ShellWord.quoted(executable)) hook \(agent.rawValue) \(marker); fi"
     }
     /// The opt-in PreToolUse hook. It runs only for AskUserQuestion and prints `{}`
     /// (no decision) whenever it does not answer, including for opted-out workers.
     private func questionHookCommand() -> String {
-        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(quote(executable)) hook claude \(ClaudeQuestionHook.toolName) \(marker); else printf '%s\\n' '{}'; fi"
+        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(ShellWord.quoted(executable)) hook claude \(ClaudeQuestionHook.toolName) \(marker); else printf '%s\\n' '{}'; fi"
     }
     static let questionMatcher = "^AskUserQuestion$"
     static let questionTimeout = 3600
@@ -264,14 +263,14 @@ public struct IntegrationInstaller {
         for stale in backups.dropFirst(limit) { try? FileManager.default.removeItem(at: stale) }
     }
     private func agyHookCommand(_ event: String, fallbackOutput: String = "{}") -> String {
-        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(quote(executable)) hook agy \(event) \(marker); else printf '%s\\n' '\(fallbackOutput)'; fi"
+        "if [ \"${SPLASH_FINISH_DISABLED:-}\" != 1 ]; then \(ShellWord.quoted(executable)) hook agy \(event) \(marker); else printf '%s\\n' '\(fallbackOutput)'; fi"
     }
     private func agyPluginRoot(in root: URL) -> URL {
         root.appendingPathComponent("plugins/splash-finish", isDirectory: true)
     }
     private func managedFiles(_ agent: AgentKind, root: URL) throws -> [(URL, Data)] {
         let skill = try String(contentsOf: resources.appendingPathComponent("SKILL.md"), encoding: .utf8)
-        let command = quote(executable)
+        let command = ShellWord.quoted(executable)
         let renderedSkill = skill.replacingOccurrences(of: "__COMMAND__", with: command)
         if agent == .agy {
             let pluginRoot = agyPluginRoot(in: root)

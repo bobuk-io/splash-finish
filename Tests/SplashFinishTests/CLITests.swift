@@ -206,6 +206,30 @@ final class CLITests: XCTestCase {
         XCTAssertTrue(links.hasPrefix("splash-finish://question?id="), links)
     }
 
+    // MARK: - /usr/bin/open
+
+    func testOpenLinkPassesExactArgumentsAndReportsTheResult() throws {
+        // `FakeCodex` stands in for `open`: it records its arguments and CODEX_HOME, prints, and can fail.
+        let open = try FakeCodex(); defer { open.remove() }
+        let previous = ProcessInfo.processInfo.environment["CODEX_HOME"]
+        setenv("CODEX_HOME", "/inherited home", 1)
+        defer { if let previous { setenv("CODEX_HOME", previous, 1) } else { unsetenv("CODEX_HOME") } }
+        let link = try XCTUnwrap(URL(string: "splash-finish://event?title=It's%20$HOME&detail=a;b"))
+        let app = URL(fileURLWithPath: "/Applications/It's \"Splash\" Finish.app")
+
+        XCTAssertTrue(CLI.runOpen(link: link, application: app, executable: open.path))
+        // A hook may inherit an ignored SIGCHLD from its agent: success stays success.
+        signal(SIGCHLD, SIG_IGN)
+        defer { signal(SIGCHLD, SIG_DFL) }
+        XCTAssertTrue(CLI.runOpen(link: link, application: nil, executable: open.path))
+        XCTAssertEqual(open.calls, [["-g", "-a", app.path, link.absoluteString, "CODEX_HOME=/inherited home"],
+                                    ["-g", link.absoluteString, "CODEX_HOME=/inherited home"]])
+
+        open.fail()
+        XCTAssertFalse(CLI.runOpen(link: link, application: app, executable: open.path), "a nonzero exit")
+        XCTAssertFalse(CLI.runOpen(link: link, application: app, executable: open.path + "-missing"))
+    }
+
     // MARK: - SPLASH_FINISH_QUESTION_DIR
 
     /// With the variable, every transport waits on a socket in that folder and every link goes to

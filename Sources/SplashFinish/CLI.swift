@@ -93,6 +93,8 @@ import SplashFinishCore
         return IntegrationInstaller(executable: executable, resources: resources)
     }
     /// Opens a file with its app, e.g. the .mcpb in Claude. Tests replace it.
+    /// Not `ChildProcess`: the Integrations window calls this on the main thread, and only
+    /// `waitUntilExit` keeps the main run loop going while Claude starts.
     static var openFile: (URL) throws -> Void = { url in
         let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         process.arguments = [url.path]
@@ -113,14 +115,17 @@ import SplashFinishCore
     /// Opens a `splash-finish://` link in the app in the background; false when that fails.
     /// The only way a link reaches `/usr/bin/open`. Tests replace it.
     nonisolated(unsafe) static var openLink: @Sendable (URL) -> Bool = { url in
-        let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        if let app = AppBundle.applicationURL { process.arguments = ["-g", "-a", app.path, url.absoluteString] }
-        else { process.arguments = ["-g", url.absoluteString] }
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        runOpen(link: url, application: AppBundle.applicationURL)
+    }
+    /// Waits for `open` as long as it takes and drops its output. Only the command line calls it,
+    /// so it may block its thread.
+    nonisolated static func runOpen(link url: URL, application: URL?, executable: String = "/usr/bin/open") -> Bool {
+        // A parent that ignores SIGCHLD passes that on to a hook; `ChildProcess` then loses the exit code.
+        signal(SIGCHLD, SIG_DFL)
+        let request = ChildProcessRequest(
+            executable: executable, arguments: ["-g"] + (application.map { ["-a", $0.path] } ?? []) + [url.absoluteString],
+            environment: ProcessInfo.processInfo.environment, timeLimit: .infinity, outputLimit: 0)
+        return ChildProcess.runBlocking(request, cancel: ChildProcessCancel()).end == .exited(0)
     }
     /// Hands a link to the app: `<dir>/links` under `SPLASH_FINISH_QUESTION_DIR`, `openLink` otherwise.
     nonisolated static func deliverLink(_ url: URL, environment: [String: String]) -> Bool {

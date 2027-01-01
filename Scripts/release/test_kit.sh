@@ -10,7 +10,7 @@ KIT_SOURCE=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 # The other test programs of the kit have their own folders; they run at the same time.
-OTHERS=(test_publish.sh test_install.sh test_spm_release.sh) OTHER_PIDS=()
+OTHERS=(test_publish.sh test_install.sh test_notary.sh test_spm_release.sh) OTHER_PIDS=()
 for other in "${OTHERS[@]}"; do bash "$KIT_SOURCE/$other" >"$TMP/$other.log" 2>&1 & OTHER_PIDS+=($!); done
 REAL_GIT=$(command -v git)
 export HOME="$TMP/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$TMP/gitconfig"

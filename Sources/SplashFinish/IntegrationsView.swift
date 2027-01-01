@@ -106,40 +106,31 @@ import SwiftUI
     }
     private func statusRow(_ status: IntegrationStatus, tokens: ThemeTokens, palette: PickerPalette) -> some View {
         let installed = status.state == .installed
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: installed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(installed ? tokens.successColor : tokens.accentColor)
-                .frame(width: 20).padding(.top, 3)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(displayName(status.agent)).font(.headline)
-                    Text(status.state.rawValue.capitalized).font(.caption).foregroundStyle(tokens.mutedColor)
+        return ThemedSection(tokens: tokens) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: installed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(installed ? tokens.successColor : tokens.accentColor)
+                    .frame(width: 20).padding(.top, 3)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(displayName(status.agent)).font(.headline)
+                        Text(status.state.rawValue.capitalized).font(.caption).foregroundStyle(tokens.mutedColor)
+                    }
+                    Text(status.detail).font(.caption).foregroundStyle(tokens.mutedColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if status.agent == .pi { piDetails(status, tokens: tokens) }
+                    if status.agent == .claude { claudeDetails(status, tokens: tokens) }
+                    lastEventText(status).font(.caption).foregroundStyle(tokens.mutedColor)
                 }
-                Text(status.detail).font(.caption).foregroundStyle(tokens.mutedColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                if status.agent == .pi { piDetails(status, tokens: tokens) }
-                if status.agent == .claude { claudeDetails(status, tokens: tokens) }
-                lastEventText(status).font(.caption).foregroundStyle(tokens.mutedColor)
+                Spacer(minLength: 8)
+                Button(status.state == .notInstalled ? "Install" : "Reinstall") { install(status.agent) }
+                    .buttonStyle(QuietButtonStyle(palette: palette, prominent: !installed, height: 28))
+                    .help("Install or update the \(status.agent.rawValue) integration")
             }
-            Spacer(minLength: 8)
-            Button(status.state == .notInstalled ? "Install" : "Reinstall") { install(status.agent) }
-                .buttonStyle(QuietButtonStyle(palette: palette, prominent: !installed, height: 28))
-                .help("Install or update the \(status.agent.rawValue) integration")
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
     }
     // MARK: - Local model and chat apps
 
-    private func card<Content: View>(tokens: ThemeTokens, @ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tokens.elevatedColor, in: .rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tokens.strokeColor, lineWidth: 1))
-    }
     private func caption(_ text: String, tokens: ThemeTokens) -> some View {
         Text(text).font(.caption).foregroundStyle(tokens.mutedColor).fixedSize(horizontal: false, vertical: true)
     }
@@ -164,7 +155,7 @@ import SwiftUI
     }
     private func localRow(_ status: LocalAppStatus, tokens: ThemeTokens, palette: PickerPalette) -> some View {
         let installed = status.state == .installed
-        return card(tokens: tokens) {
+        return ThemedSection(tokens: tokens) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: installed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .foregroundStyle(installed ? tokens.successColor : tokens.accentColor)
@@ -197,7 +188,7 @@ import SwiftUI
         }
     }
     private func httpCard(tokens: ThemeTokens, palette: PickerPalette) -> some View {
-        card(tokens: tokens) {
+        ThemedSection(tokens: tokens) {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Serve ask_choice at a local URL", isOn: $httpEnabled).toggleStyle(.checkbox).font(.headline)
                 caption("For apps that take a URL. Listens on 127.0.0.1 only while Splash Finish runs; every request needs the token. Keep the token private.", tokens: tokens)
@@ -211,7 +202,7 @@ import SwiftUI
     }
     private func pasteCard(_ name: String, steps: String, extra: String? = nil, installer: IntegrationInstaller?,
                            tokens: ThemeTokens, palette: PickerPalette) -> some View {
-        card(tokens: tokens) {
+        ThemedSection(tokens: tokens) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(name).font(.headline)
                 caption(steps, tokens: tokens)

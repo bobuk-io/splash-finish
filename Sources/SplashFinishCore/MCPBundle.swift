@@ -42,11 +42,10 @@ public enum MCPBundle {
 
     /// Runs `splash-finish mcp` from the app at `executable`.
     public static func wrapper(executable: String) -> String {
-        let quoted = "'" + executable.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return """
+        """
             #!/bin/sh
             \(wrapperMarker). Runs `splash-finish mcp` from the installed app.
-            exec \(quoted) mcp "$@"
+            exec \(ShellWord.quoted(executable)) mcp "$@"
 
             """
     }
