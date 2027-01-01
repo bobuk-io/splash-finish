@@ -3,7 +3,8 @@
 # tools, signing identity, notarization profile, Sparkle tools and key and GitHub access. It
 # builds, signs, uploads and publishes nothing; it may resolve the Swift package or download the
 # pinned Sparkle archive into .build/sparkle-tools. APP_IDENTITY and NOTARY_PROFILE are optional
-# (see signing_defaults in common.sh); it prints where each value comes from.
+# (see signing_defaults in common.sh); it prints where each value comes from and which store has
+# the notary credentials (select_notary_store).
 #   Scripts/release/doctor.sh
 source "$(dirname "$0")/common.sh"
 read_version
@@ -39,7 +40,17 @@ if signing_error=$(signing_defaults 2>&1); then
     check "signing identity \"$APP_IDENTITY\" in Keychain" \
       bash -c 'security find-identity -v -p codesigning | grep -qF -e "\"$0\"" -e " $0 "' "$APP_IDENTITY"
   fi
-  check "notarytool profile $NOTARY_PROFILE" xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --output-format json
+  notary_log=$(mktemp "${TMPDIR:-/tmp}/release-doctor.XXXXXX")
+  notary_history() { xcrun notarytool history "${NOTARY_AUTH[@]}" --output-format json >"$notary_log" 2>&1; }
+  if select_notary_store "$notary_log" notary_history; then notary_found=ok; else notary_found=bad; fi
+  rm -f "$notary_log"
+  echo "Notary credentials: $NOTARY_STORE"
+  "$notary_found" "notarytool profile $NOTARY_PROFILE"
+  if [[ "$notary_found" == ok && "$NOTARY_STORE" == legacy* ]]; then
+    # Not a failure: this release works, but not while the screen is locked. Only a suggestion.
+    printf '  note  the login Keychain has no profile %s; a release fails while the screen is locked. To store it there:\n' "$NOTARY_PROFILE"
+    printf '        xcrun notarytool store-credentials %q --keychain %q\n' "$NOTARY_PROFILE" "$NOTARY_KEYCHAIN"
+  fi
 else
   bad "${signing_error#release: }"
 fi

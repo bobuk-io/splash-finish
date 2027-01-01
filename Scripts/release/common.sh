@@ -192,6 +192,32 @@ signing_summary() {
   echo "NOTARY_PROFILE: $NOTARY_PROFILE ($NOTARY_PROFILE_SOURCE)"
 }
 
+# Where the credentials of NOTARY_PROFILE are: `login` is the login Keychain, `legacy` the store
+# that notarytool takes without --keychain and that macOS does not open while the screen is locked.
+# Sets NOTARY_STORE, its name for a person, and NOTARY_AUTH, the arguments of every notarytool call.
+NOTARY_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+use_notary_store() {
+  NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
+  case "$1" in
+    login) NOTARY_STORE="login Keychain"; NOTARY_AUTH+=(--keychain "$NOTARY_KEYCHAIN") ;;
+    legacy) NOTARY_STORE="legacy store, without --keychain" ;;
+  esac
+}
+
+# select_notary_store <file> <command> [arguments]: choose the store once, before a release. The
+# command asks for the notary history with NOTARY_AUTH and leaves what notarytool said in the file.
+# The login Keychain is first; only its answer that it has no such profile allows one check of the
+# legacy store. Any other error fails with the login Keychain still selected.
+select_notary_store() {
+  local said=$1
+  shift
+  use_notary_store login
+  if "$@"; then return 0; fi
+  grep -qF 'No Keychain password item found' "$said" || return 1
+  use_notary_store legacy
+  "$@"
+}
+
 # How this app takes BobukKit (dependency.sh). A pinned app resolves only the versions of its
 # Package.resolved; SWIFT_LOCKED is the flag for every swift build and swift test. A vendor app
 # (Vendor/BobukKit) works as before. Nothing here starts a new cycle of update_bobukkit.sh.

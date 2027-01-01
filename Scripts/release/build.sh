@@ -6,7 +6,8 @@
 # and (with Sparkle) the signed appcast to dist/, then install the release in INSTALL_DIR and
 # restart it. Publishing is a separate step: Scripts/release/publish.sh. APP_IDENTITY and
 # NOTARY_PROFILE are optional: signing_defaults (common.sh) takes the one Developer ID
-# Application identity of the Keychain and the notarytool profile `ting`.
+# Application identity of the Keychain and the notarytool profile `ting`. The preflight selects
+# the store of that profile (select_notary_store); every later request uses the same one.
 #
 # The full test suite runs in the background, in its own scratch path, while the app builds
 # and Apple notarizes it. Nothing is installed or published unless the tests pass.
@@ -43,10 +44,11 @@ notary() {
   local out=$1 command=$2 err="$WORK/notarytool.err" attempt
   shift 2
   for ((attempt = 1; ; attempt++)); do
-    if xcrun notarytool "$command" --keychain-profile "$NOTARY_PROFILE" "$@" >"$out" 2>"$err"; then return 0; fi
-    if ! grep -Eq "$NOTARY_TRANSIENT" "$err" "$out"; then cat "$err" "$out" >&2; return 1; fi
+    if xcrun notarytool "$command" "${NOTARY_AUTH[@]}" "$@" >"$out" 2>"$err"; then return 0; fi
+    cat "$out" >>"$err"
+    if ! grep -Eq "$NOTARY_TRANSIENT" "$err"; then cat "$err" >&2; return 1; fi
     if ((attempt >= NOTARY_ATTEMPTS)); then
-      cat "$err" "$out" >&2
+      cat "$err" >&2
       note "Apple did not answer notarytool $command in $attempt attempts." >&2
       return 1
     fi
@@ -58,8 +60,9 @@ notary() {
 stage "Preflight: $APP_NAME $MARKETING_VERSION ($BUILD_NUMBER)"
 signing_summary
 # Credentials stay inside Keychain; check them before an expensive build.
-notary "$WORK/history.json" history --output-format json \
-  || die "notarytool cannot use the Keychain profile $NOTARY_PROFILE."
+select_notary_store "$WORK/notarytool.err" notary "$WORK/history.json" history --output-format json \
+  || die "notarytool cannot use the Keychain profile $NOTARY_PROFILE ($NOTARY_STORE)."
+echo "Notary credentials: $NOTARY_STORE"
 if [[ -n "$GITHUB_REPO" || -n "$SPARKLE_ACCOUNT" ]]; then
   [[ -f "$NOTES" ]] || die "Write the release notes $NOTES first."
 fi

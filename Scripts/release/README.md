@@ -24,7 +24,7 @@ and `Scripts/update_bobukkit.sh --check` finds drift. `.bobukkit-release` marks 
 | `Scripts/update_bobukkit.sh [--locked|--check]` | Only the kit: a new cycle without the app's checks, the locked resolution, or a read-only comparison. |
 | `Scripts/release/test_spm_consumer.sh [app]` | The app's SwiftPM contract, offline with mocks, under a minute. |
 | `Scripts/release/verify_spm_build.sh [app|--fixture]` | Clean real builds, all tests and an ad hoc universal bundle; several minutes. |
-| `Scripts/release/doctor.sh` | Readiness check: configuration, tools, identity and notary profile (and where they come from), Sparkle tools and key, GitHub. Publishes nothing. |
+| `Scripts/release/doctor.sh` | Readiness check: configuration, tools, identity and notary profile (and where they come from), the store of the notary credentials, Sparkle tools and key, GitHub. Publishes nothing. |
 | `Scripts/release/test_kit.sh` | Offline tests of the kit with mocks. Safe to run any time. |
 
 `release_next.sh`, `release.sh` and `publish.sh` make a real release. Never run them to check
@@ -190,6 +190,33 @@ A release needs no environment. `APP_IDENTITY` and `NOTARY_PROFILE` from the env
 
 Nothing secret is printed or stored. `doctor.sh` prints `APP_IDENTITY: <name> (from Keychain)` or
 `(set)`, and `NOTARY_PROFILE: <name> (default)` or `(set)`.
+
+### The store of the notary credentials
+
+`release.sh` (in its preflight) and `doctor.sh` look for the profile with `select_notary_store`
+(`common.sh`), in this order:
+
+1. the login Keychain: `notarytool history` with
+   `--keychain "$HOME/Library/Keychains/login.keychain-db"`;
+2. the legacy store: the same check without `--keychain`, only when the first one answered
+   `No Keychain password item found`. After any other error (a rejected login, the network, a
+   locked Keychain) the login Keychain stays selected and the other store is not tried.
+
+The release selects the store once. `submit`, `wait`, `log` and every repeated request use the same
+one; a missing profile after the preflight is an error and starts no new selection. The output
+names the store apart from the source of the profile name: `Notary credentials: login Keychain` or
+`Notary credentials: legacy store, without --keychain`.
+
+notarytool cannot read the legacy store while the screen is locked, so a release with it fails on a
+locked Mac. Store the profile in the login Keychain once (notarytool asks for the credentials):
+
+```bash
+xcrun notarytool store-credentials ting --keychain "$HOME/Library/Keychains/login.keychain-db"
+```
+
+A profile that is only in the legacy store still works: `doctor.sh` counts no problem and prints
+this command with the name of the profile. It never runs it. A profile that is in neither store is
+a problem.
 
 For an app with `SPARKLE_ACCOUNT`, `sparkle_tools` (`common.sh`, used by `appcast.sh`,
 `release.sh` and `doctor.sh`) finds the tools of the pinned Sparkle 2.10.1, in this order:

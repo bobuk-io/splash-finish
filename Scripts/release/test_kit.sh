@@ -109,7 +109,13 @@ exit 0
 MOCK
 # Only doctor.sh and build.sh get these: Xcode tools that answer "ok"; xcrun records its calls.
 for tool in codesign lipo ditto; do printf '#!/bin/sh\nexit 0\n' > "$TMP/docbin/$tool"; done
-printf '#!/bin/sh\necho "xcrun $*" >> "$STATE/calls.log"\n' > "$TMP/docbin/xcrun"
+# $STATE/notary_login and notary_legacy are the errors of notarytool with and without --keychain.
+cat > "$TMP/docbin/xcrun" <<'MOCK'
+#!/bin/sh
+echo "xcrun $*" >> "$STATE/calls.log"
+case "$*" in *' --keychain '*) error="$STATE/notary_login" ;; *) error="$STATE/notary_legacy" ;; esac
+[ ! -e "$error" ] || { cat "$error" >&2; exit 69; }
+MOCK
 # Sparkle tools: the key of release.env, and an appcast with build 20 in the given folder.
 printf '#!/bin/sh\necho test-key\n' > "$TMP/sparkle/generate_keys"
 printf '#!/bin/sh\nfor last; do :; done\nprintf "<sparkle:version>20</sparkle:version>\\n" > "$last/appcast.xml"\n' \
@@ -540,6 +546,17 @@ no_sparkle_fetch() {
   ! grep -q '^swift package resolve' "$STATE/calls.log" || fail "swift package resolve ran: $1"
   ! grep -q '^curl https://sparkle' "$STATE/calls.log" || fail "the Sparkle archive was downloaded: $1"
 }
+# notary_checks <profile> <login|legacy>...: exactly these history checks, and no other notarytool call.
+notary_checks() {
+  local profile=$1 store
+  shift
+  for store in "$@"; do
+    [[ "$store" == legacy ]] || store="--keychain $HOME/Library/Keychains/login.keychain-db "
+    echo "xcrun notarytool history --keychain-profile $profile ${store#legacy}--output-format json"
+  done > "$TMP/notary_checks"
+  grep '^xcrun notarytool' "$STATE/calls.log" | diff "$TMP/notary_checks" - >&2 || fail "doctor notary checks of $profile: $*"
+}
+NO_PROFILE='Error: No Keychain password item found for profile'
 cache_of() { mkdir -p "$APP/.build/sparkle-tools/bin" && printf '# %s\n' "$1" > "$APP/.build/sparkle-tools/CHANGELOG" \
   && cp "$TMP/sparkle/"* "$APP/.build/sparkle-tools/bin/"; }
 setup; rm -rf "$LAND"; identity 1 "$H1" "$ID1"
@@ -548,17 +565,30 @@ grep -q 'cm is not in PATH' "$STATE/out" || fail 'doctor did not note the missin
 ! grep -qi 'landing checkout\|npm' "$STATE/out" || fail 'doctor still checks the landing checkout or npm'
 grep -qxF "APP_IDENTITY: $ID1 (from Keychain)" "$STATE/out" || fail 'doctor identity line'
 grep -qx 'NOTARY_PROFILE: ting (default)' "$STATE/out" || fail 'doctor notary line'
-grep -q '^xcrun notarytool history --keychain-profile ting ' "$STATE/calls.log" || fail 'doctor did not check ting'
+notary_checks ting login
+grep -qx 'Notary credentials: login Keychain' "$STATE/out" || fail 'doctor login store line'
+! grep -q 'store-credentials' "$STATE/out" || fail 'doctor suggested to store a profile that is there'
 sparkle_line "$TMP/sparkle" SPARKLE_BIN
 no_sparkle_fetch 'SPARKLE_BIN'
 grep -q '  ok    HEAD is main of test-org/demo on GitHub' "$STATE/out" || fail 'doctor main line'
-# Set values; a HEAD that is not main on GitHub is a note.
+# Set values, the profile only in the legacy store: advice and no problem; a HEAD that is not main on GitHub is a note.
 setup; identity 1 "$H1" "$ID1"; (cd "$APP" && "$REAL_GIT" checkout -q -b ticket && "$REAL_GIT" commit -q --allow-empty -m ticket)
+echo "$NO_PROFILE" > "$STATE/notary_login"
 APP_IDENTITY="$ID1" NOTARY_PROFILE=other SPARKLE_BIN="$TMP/sparkle" doc_ready 'set values on a branch'
 grep -qxF "APP_IDENTITY: $ID1 (set)" "$STATE/out" && grep -qx 'NOTARY_PROFILE: other (set)' "$STATE/out" \
   || fail 'doctor set lines'
+notary_checks other login legacy
+grep -qx 'Notary credentials: legacy store, without --keychain' "$STATE/out" || fail 'doctor legacy store line'
+grep -qxF "        xcrun notarytool store-credentials other --keychain $HOME/Library/Keychains/login.keychain-db" "$STATE/out" \
+  || fail 'doctor did not suggest to store the profile in the login Keychain'
 grep -q '^  note  HEAD is not main of test-org/demo on GitHub' "$STATE/out" || fail 'doctor did not note the branch'
 ! grep -q 'FAIL' "$STATE/out" || fail 'doctor failed on a branch'
+# The profile is in neither store: one problem, and no advice.
+setup; identity 1 "$H1" "$ID1"; echo "$NO_PROFILE" | tee "$STATE/notary_login" > "$STATE/notary_legacy"
+if SPARKLE_BIN="$TMP/sparkle" doc; then fail 'doctor accepted a missing notary profile'; fi
+notary_checks ting login legacy
+grep -qx '  FAIL  notarytool profile ting' "$STATE/out" && grep -q '^DOCTOR: 1 problem(s)$' "$STATE/out" \
+  && ! grep -q 'store-credentials' "$STATE/out" || fail 'doctor missing profile lines'
 # Two identities: a FAIL line with the names, and the rest of the check still runs.
 setup; identity 1 "$H1" "$ID1"; identity 2 "$H2" "$ID2"
 if SPARKLE_BIN="$TMP/sparkle" doc; then fail 'doctor accepted two identities'; fi
@@ -625,6 +655,18 @@ if cm_doc; then fail 'CM doctor accepted behind'; fi
 grep -q "^  FAIL  commit ${HEAD1:0:7} (CM_DEPLOY_COMMIT) is on main of test-org/demo" "$STATE/out" || fail 'CM doctor FAIL line'
 grep -q '^DOCTOR: 1 problem(s)$' "$STATE/out" || fail 'CM doctor problem count'
 echo 'doctor tests passed.'
+
+# --- the README and, in the kit itself (an app has no entry/ beside release/), the version ---------
+for text in '--keychain "$HOME/Library/Keychains/login.keychain-db"' 'No Keychain password item found' \
+  'while the screen is locked' \
+  'xcrun notarytool store-credentials ting --keychain "$HOME/Library/Keychains/login.keychain-db"'; do
+  grep -qF -e "$text" "$KIT_SOURCE/README.md" || fail "README.md does not say: $text"
+done
+if [[ -d "$KIT_SOURCE/../entry" ]]; then
+  KIT_VERSION=$(cat "$KIT_SOURCE/../../VERSION")
+  [[ "$KIT_VERSION" != 0.30.0 && "$(printf '0.30.0\n%s\n' "$KIT_VERSION" | sort -V | tail -1)" == "$KIT_VERSION" ]] \
+    || fail "VERSION $KIT_VERSION is not above 0.30.0"
+fi
 
 [[ "$("$REAL_GIT" -C "$SENTINEL" rev-parse HEAD)" == "$SENTINEL_HEAD" \
   && -z "$("$REAL_GIT" -C "$SENTINEL" status --porcelain)" ]] || fail 'the inherited LANDING checkout was touched'
